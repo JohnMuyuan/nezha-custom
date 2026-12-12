@@ -253,6 +253,19 @@ export default function Header() {
                                     <NavigationMenuItem className="shrink-0">
                                         <NzNavigationMenuLink
                                             asChild
+                                            active={location.pathname === "/dashboard/expiry-notify"}
+                                        >
+                                            <Link
+                                                to="/dashboard/expiry-notify"
+                                                className="font-semibold"
+                                            >
+                                                📅 到期提醒
+                                            </Link>
+                                        </NzNavigationMenuLink>
+                                    </NavigationMenuItem>
+                                    <NavigationMenuItem className="shrink-0">
+                                        <NzNavigationMenuLink
+                                            asChild
                                             active={location.pathname === "/dashboard/ai-ops"}
                                         >
                                             <Link
@@ -313,6 +326,15 @@ export default function Header() {
                                 ))}
                                 {profile.role === 0 && (
                                     <>
+                                        <Link
+                                            to="/dashboard/expiry-notify"
+                                            className="py-1 text-sm font-semibold"
+                                            onClick={() => {
+                                                setOpen(false)
+                                            }}
+                                        >
+                                            📅 到期提醒
+                                        </Link>
                                         <Link
                                             to="/dashboard/ai-ops"
                                             className="py-1 text-sm font-semibold text-primary"

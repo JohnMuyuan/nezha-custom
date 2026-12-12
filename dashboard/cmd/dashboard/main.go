@@ -110,19 +110,16 @@ func initSystem(bus chan<- *model.Service) error {
 			singleton.InspectionShared.RunScheduledChecks()
 		}
 	}()
-	if _, err := singleton.CronShared.AddFunc("0 0 * * * *", func() {
-		_, _, _ = singleton.CheckAndSendExpiryNotifications(false)
-	}); err != nil {
-		return err
-	}
-
-	// AI 运维哨兵（本地 0 Token 盯盘 -> 低级模型初筛 -> 高级模型深查）& Telegram 双向遥控 & 每日定时备份调度
+	// AI 运维哨兵（本地 0 Token 盯盘 -> 低级模型初筛 -> 高级模型深查）& 每日定时备份 & 服务器到期聚合提醒调度
 	if _, err := singleton.CronShared.AddFunc("@every 1m", func() {
 		if singleton.AIOpsShared != nil {
 			singleton.AIOpsShared.RunSentinelTick()
 		}
 		if singleton.BackupShared != nil {
 			singleton.BackupShared.RunScheduledBackupTick()
+		}
+		if singleton.ExpiryNotifyShared != nil {
+			singleton.ExpiryNotifyShared.RunScheduledTick()
 		}
 	}); err != nil {
 		return err

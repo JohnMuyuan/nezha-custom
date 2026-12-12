@@ -69,6 +69,7 @@ func LoadSingleton(bus chan<- *model.Service) (err error) {
 	InspectionShared = NewInspectionClass()
 	AIOpsShared = NewAIOpsClass()
 	BackupShared = NewBackupClass()
+	ExpiryNotifyShared = NewExpiryNotifyClass()
 	// 最后初始化 ServiceSentinel
 	ServiceSentinelShared, err = NewServiceSentinel(bus)
 	return
@@ -112,6 +113,7 @@ func InitDBFromPath(path string) error {
 		model.AIOpsConfig{}, model.AIOpsIncident{}, model.AIOpsChatSession{}, model.AIOpsChatMessage{},
 		model.AIOpsSSHKeySnapshot{},
 		model.BackupConfig{},
+		model.ExpiryNotifyConfig{}, model.ExpiryNotifyLog{},
 		model.PasskeyCredential{}, model.TrustedDevice{},
 		model.MCPOAuthClient{}, model.MCPOAuthCode{}, model.MCPOAuthGrant{})
 	if err != nil {

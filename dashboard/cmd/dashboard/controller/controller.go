@@ -262,6 +262,13 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	backupGroup.POST("/restore", adminHandler(restoreBackupArchive))
 	backupGroup.POST("/migrate-agents", adminHandler(batchMigrateAgents))
 
+	expiryGroup := auth.Group("/expiry-notify", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
+	expiryGroup.GET("/config", adminHandler(getExpiryNotifyConfig))
+	expiryGroup.PUT("/config", adminHandler(updateExpiryNotifyConfig))
+	expiryGroup.POST("/test-email", adminHandler(testExpiryNotifyEmail))
+	expiryGroup.POST("/test-telegram", adminHandler(testExpiryNotifyTelegram))
+	expiryGroup.POST("/send-now", adminHandler(sendExpiryNotifyNow))
+
 	registerFrontendRoutes(auth)
 
 	r.NoRoute(fallbackToFrontend(frontendDist))
@@ -548,6 +555,7 @@ func fallbackToFrontend(frontendDist fs.FS) func(*gin.Context) {
 		regexp.MustCompile(`^/dashboard/transfer$`),
 		regexp.MustCompile(`^/dashboard/ai-ops$`),
 		regexp.MustCompile(`^/dashboard/migration$`),
+		regexp.MustCompile(`^/dashboard/expiry-notify$`),
 	}
 
 	getFallbackStatusCode := func(path string) int {

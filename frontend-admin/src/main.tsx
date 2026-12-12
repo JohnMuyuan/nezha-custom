@@ -40,6 +40,7 @@ const TerminalPage = lazy(() =>
 const ThemeCustomPage = lazy(() => import("./routes/theme-custom"))
 const AIOpsPage = lazy(() => import("./routes/ai-ops"))
 const MigrationPage = lazy(() => import("./routes/migration"))
+const ExpiryNotifyPage = lazy(() => import("./routes/expiry-notify"))
 
 const router = createBrowserRouter([
     {
@@ -189,6 +190,16 @@ const router = createBrowserRouter([
             {
                 path: "/dashboard/transfer",
                 element: <TransferPage />,
+            },
+            {
+                path: "/dashboard/expiry-notify",
+                element: (
+                    <NotificationProvider withNotifierGroup>
+                        <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载到期提醒中心...</div>}>
+                            <ExpiryNotifyPage />
+                        </Suspense>
+                    </NotificationProvider>
+                ),
             },
             {
                 path: "/dashboard/ai-ops",
