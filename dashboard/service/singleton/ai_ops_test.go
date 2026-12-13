@@ -384,3 +384,33 @@ TOP_OFFENDERS=62.99.5.57(1796) 154.144.237.32(873)
 		t.Fatal("security prompt missing required whitelist or benign marker")
 	}
 }
+
+func TestOfflineIgnoreListAndToggle(t *testing.T) {
+	if got := normalizeServerIDCSV("37, 12, 37, abc, 0, 2"); got != "2,12,37" {
+		t.Fatalf("expected normalized server IDs 2,12,37, got %q", got)
+	}
+	set := parseServerIDSet("37, 12")
+	if _, ok := set[37]; !ok {
+		t.Fatal("expected server 37 in ignore set")
+	}
+	if _, ok := set[99]; ok {
+		t.Fatal("did not expect server 99 in ignore set")
+	}
+
+	ao := &AIOpsClass{cfg: defaultAIOpsConfig()}
+	view, err := ao.ToggleServerOfflineIgnore(37, true)
+	if err != nil {
+		t.Fatalf("ToggleServerOfflineIgnore(37, true) failed: %v", err)
+	}
+	if view.OfflineIgnoreServerIDs != "37" {
+		t.Fatalf("expected offline_ignore_server_ids=37, got %q", view.OfflineIgnoreServerIDs)
+	}
+	view2, err := ao.ToggleServerOfflineIgnore(12, true)
+	if err != nil || view2.OfflineIgnoreServerIDs != "12,37" {
+		t.Fatalf("expected 12,37 after second add, got %q err=%v", view2.OfflineIgnoreServerIDs, err)
+	}
+	view3, err := ao.ToggleServerOfflineIgnore(37, false)
+	if err != nil || view3.OfflineIgnoreServerIDs != "12" {
+		t.Fatalf("expected 12 after removing 37, got %q err=%v", view3.OfflineIgnoreServerIDs, err)
+	}
+}

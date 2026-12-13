@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,9 +76,11 @@ func defaultAIOpsConfig() model.AIOpsConfig {
 		PatrolIntervalMin:    3,
 		CPUThreshold:         88,
 		MemThreshold:         90,
-		DiskThreshold:        88,
-		CooldownMin:          60,
-		AutoSelfHeal:         false,
+		DiskThreshold:            88,
+		CooldownMin:              60,
+		OfflineThresholdMin:      5,
+		OfflineIgnoreServerIDs:   "",
+		AutoSelfHeal:             false,
 		TelegramEndpoint:     "https://api.telegram.org",
 		SecurityBootstrapped:     true,
 		SecurityAutoBootstrapped: true,
@@ -143,6 +147,10 @@ func (ao *AIOpsClass) loadConfigFromDB() {
 	if row.CooldownMin < 5 {
 		row.CooldownMin = 60
 	}
+	if row.OfflineThresholdMin < 1 || row.OfflineThresholdMin > 60 {
+		row.OfflineThresholdMin = 5
+	}
+	row.OfflineIgnoreServerIDs = normalizeServerIDCSV(row.OfflineIgnoreServerIDs)
 	if strings.TrimSpace(row.TelegramEndpoint) == "" {
 		row.TelegramEndpoint = "https://api.telegram.org"
 	}
@@ -197,6 +205,97 @@ func (ao *AIOpsClass) GetConfigSnapshot() model.AIOpsConfig {
 	return ao.cfg
 }
 
+func parseServerIDSet(raw string) map[uint64]struct{} {
+	set := make(map[uint64]struct{})
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+	}) {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if id, err := strconv.ParseUint(p, 10, 64); err == nil && id > 0 {
+			set[id] = struct{}{}
+		}
+	}
+	return set
+}
+
+func normalizeServerIDCSV(raw string) string {
+	set := parseServerIDSet(raw)
+	if len(set) == 0 {
+		return ""
+	}
+	ids := make([]uint64, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatUint(id, 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (ao *AIOpsClass) BuildConfigView() model.AIOpsConfigView {
+	snap := ao.GetConfigSnapshot()
+	view := snap.ToView()
+	if ServerShared != nil {
+		opts := make([]model.AIOpsServerOption, 0)
+		for _, srv := range ServerShared.Range {
+			if srv == nil {
+				continue
+			}
+			opts = append(opts, model.AIOpsServerOption{ID: srv.ID, Name: srv.Name})
+		}
+		slices.SortFunc(opts, func(a, b model.AIOpsServerOption) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			return 0
+		})
+		view.Servers = opts
+	}
+	return view
+}
+
+func (ao *AIOpsClass) ToggleServerOfflineIgnore(serverID uint64, ignore bool) (model.AIOpsConfigView, error) {
+	if serverID == 0 {
+		return model.AIOpsConfigView{}, errors.New("无效的服务器 ID")
+	}
+	ao.cfgMu.Lock()
+	next := ao.cfg
+	set := parseServerIDSet(next.OfflineIgnoreServerIDs)
+	if ignore {
+		set[serverID] = struct{}{}
+	} else {
+		delete(set, serverID)
+	}
+	ids := make([]uint64, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatUint(id, 10)
+	}
+	next.OfflineIgnoreServerIDs = strings.Join(parts, ",")
+	if DB != nil {
+		if err := DB.Model(&model.AIOpsConfig{}).Where("id = ?", 1).Update("offline_ignore_server_ids", next.OfflineIgnoreServerIDs).Error; err != nil {
+			ao.cfgMu.Unlock()
+			return model.AIOpsConfigView{}, err
+		}
+	}
+	ao.cfg = next
+	ao.cfgMu.Unlock()
+	return ao.BuildConfigView(), nil
+}
+
 func (ao *AIOpsClass) UpdateConfig(form model.AIOpsConfigUpdateForm) (model.AIOpsConfigView, error) {
 	ao.cfgMu.Lock()
 	next := ao.cfg
@@ -238,6 +337,12 @@ func (ao *AIOpsClass) UpdateConfig(form model.AIOpsConfigUpdateForm) (model.AIOp
 	if form.CooldownMin >= 5 && form.CooldownMin <= 1440 {
 		next.CooldownMin = form.CooldownMin
 	}
+	if form.OfflineThresholdMin >= 1 && form.OfflineThresholdMin <= 60 {
+		next.OfflineThresholdMin = form.OfflineThresholdMin
+	} else if next.OfflineThresholdMin < 1 || next.OfflineThresholdMin > 60 {
+		next.OfflineThresholdMin = 5
+	}
+	next.OfflineIgnoreServerIDs = normalizeServerIDCSV(form.OfflineIgnoreServerIDs)
 	next.AutoSelfHeal = form.AutoSelfHeal
 	next.NotificationGroupID = form.NotificationGroupID
 
@@ -282,11 +387,10 @@ func (ao *AIOpsClass) UpdateConfig(form model.AIOpsConfigUpdateForm) (model.AIOp
 		}
 	}
 	ao.cfg = next
-	view := next.ToView()
 	ao.cfgMu.Unlock()
 
 	ao.syncTelegramPoller()
-	return view, nil
+	return ao.BuildConfigView(), nil
 }
 
 // HandleCommandResult intercepts TaskTypeCommand responses belonging to AIOps tasks.
@@ -826,16 +930,27 @@ func (ao *AIOpsClass) RunSentinelTick() {
 	}
 	var candidates []candidateAnomaly
 
+	offlineIgnoreSet := parseServerIDSet(cfg.OfflineIgnoreServerIDs)
+	offlineGraceMin := cfg.OfflineThresholdMin
+	if offlineGraceMin < 1 || offlineGraceMin > 60 {
+		offlineGraceMin = 5
+	}
+	offlineGraceDur := time.Duration(offlineGraceMin) * time.Minute
+	offlineMaxWindow := max(30*time.Minute, offlineGraceDur+30*time.Minute)
+
 	for _, srv := range ServerShared.Range {
 		if srv == nil {
 			continue
 		}
 		b := buildServerBrief(srv, now)
 
-		// 1. Check sudden offline (only if previously seen online in this Dashboard session)
+		// 1. Check sudden offline (only if previously seen online in this Dashboard session and NOT muted)
 		offlineKey := fmt.Sprintf("%d:offline", srv.ID)
 		if !b.Online {
-			if lastSeen, ok := ao.everSeenOnline[srv.ID]; ok && now.Sub(lastSeen) >= 2*time.Minute && now.Sub(lastSeen) <= 30*time.Minute {
+			if _, ignored := offlineIgnoreSet[srv.ID]; ignored {
+				continue
+			}
+			if lastSeen, ok := ao.everSeenOnline[srv.ID]; ok && now.Sub(lastSeen) >= offlineGraceDur && now.Sub(lastSeen) <= offlineMaxWindow {
 				if now.After(ao.cooldownUntil[offlineKey]) {
 					ao.cooldownUntil[offlineKey] = now.Add(time.Duration(cfg.CooldownMin) * time.Minute)
 					candidates = append(candidates, candidateAnomaly{

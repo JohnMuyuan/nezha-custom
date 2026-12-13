@@ -15,8 +15,7 @@ func getAIOpsConfig(c *gin.Context) (model.AIOpsConfigView, error) {
 	if singleton.AIOpsShared == nil {
 		return model.AIOpsConfigView{}, errors.New("AI Ops 服务尚未初始化")
 	}
-	snap := singleton.AIOpsShared.GetConfigSnapshot()
-	return snap.ToView(), nil
+	return singleton.AIOpsShared.BuildConfigView(), nil
 }
 
 // PUT /api/v1/ai-ops/config
@@ -194,4 +193,24 @@ func restoreServerSSHKeys(c *gin.Context) (any, error) {
 		return nil, err
 	}
 	return gin.H{"restored": true, "message": msg}, nil
+}
+
+type toggleOfflineIgnoreForm struct {
+	Ignore bool `json:"ignore"`
+}
+
+// POST /api/v1/ai-ops/servers/:id/toggle-offline-ignore
+func toggleAIOpsServerOfflineIgnore(c *gin.Context) (model.AIOpsConfigView, error) {
+	if singleton.AIOpsShared == nil {
+		return model.AIOpsConfigView{}, errors.New("AI Ops 服务尚未初始化")
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		return model.AIOpsConfigView{}, errors.New("无效的服务器 ID")
+	}
+	var form toggleOfflineIgnoreForm
+	if err := c.ShouldBindJSON(&form); err != nil {
+		return model.AIOpsConfigView{}, err
+	}
+	return singleton.AIOpsShared.ToggleServerOfflineIgnore(id, form.Ignore)
 }

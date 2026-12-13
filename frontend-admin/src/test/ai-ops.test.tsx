@@ -44,6 +44,8 @@ vi.mock("swr", () => ({
                     mem_threshold: 90,
                     disk_threshold: 88,
                     cooldown_min: 60,
+                    offline_threshold_min: 5,
+                    offline_ignore_server_ids: "37",
                     auto_self_heal: false,
                     notification_group_id: 0,
                     telegram_enabled: false,
@@ -57,6 +59,10 @@ vi.mock("swr", () => ({
                     trusted_ssh_ips: "23.147.56.205",
                     outbound_spike_mbps: 50,
                     conn_spike_threshold: 1200,
+                    servers: [
+                        { id: 12, name: "HiNet-Nano" },
+                        { id: 37, name: "枣庄初级计划" },
+                    ],
                 },
                 mutate: vi.fn(),
             }

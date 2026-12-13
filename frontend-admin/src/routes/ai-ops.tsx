@@ -10,10 +10,13 @@ import {
     cancelAIOpsSession,
     clearAIOpsIncidents,
     deleteAIOpsSession,
+    formatServerIDSet,
+    parseServerIDSet,
     parseToolSteps,
     postAIOpsChat,
     restoreServerSSHKeys,
     testAIOpsModel,
+    toggleServerOfflineIgnore,
     triggerAIOpsPatrolNow,
     updateAIOpsConfig,
 } from "@/api/ai-ops"
@@ -402,6 +405,8 @@ export default function AIOpsPage() {
         mem_threshold: 90,
         disk_threshold: 88,
         cooldown_min: 60,
+        offline_threshold_min: 5,
+        offline_ignore_server_ids: "",
         auto_self_heal: false,
         notification_group_id: 0,
         telegram_enabled: false,
@@ -418,6 +423,7 @@ export default function AIOpsPage() {
     const [savingCfg, setSavingCfg] = useState(false)
     const [testingTier, setTestingTier] = useState<"small" | "large" | null>(null)
     const [restoringSSHServerId, setRestoringSSHServerId] = useState<number | null>(null)
+    const [togglingOfflineServerId, setTogglingOfflineServerId] = useState<number | null>(null)
     const [pendingRestoreSSHInc, setPendingRestoreSSHInc] = useState<AIOpsIncident | null>(null)
     const restoreSSHDialogRef = useRef<HTMLDialogElement>(null)
     const restoreSSHTitleId = useId()
@@ -439,6 +445,8 @@ export default function AIOpsPage() {
             mem_threshold: view.mem_threshold || 90,
             disk_threshold: view.disk_threshold || 88,
             cooldown_min: view.cooldown_min || 60,
+            offline_threshold_min: view.offline_threshold_min || 5,
+            offline_ignore_server_ids: view.offline_ignore_server_ids || "",
             auto_self_heal: view.auto_self_heal,
             notification_group_id: view.notification_group_id || 0,
             telegram_enabled: view.telegram_enabled,
@@ -466,6 +474,34 @@ export default function AIOpsPage() {
             setSelectedSessionId(sessions[0].id)
         }
     }, [sessions])
+
+    const offlineIgnoreSet = useMemo(
+        () => parseServerIDSet(formState.offline_ignore_server_ids),
+        [formState.offline_ignore_server_ids],
+    )
+
+    const handleToggleOfflineIgnore = async (
+        serverId: number,
+        serverName: string,
+        nextIgnore: boolean,
+    ) => {
+        if (togglingOfflineServerId === serverId) return
+        setTogglingOfflineServerId(serverId)
+        try {
+            const updated = await toggleServerOfflineIgnore(serverId, nextIgnore)
+            syncFormFromView(updated)
+            await mutateCfg(updated, false)
+            toast.success(
+                nextIgnore
+                    ? `已忽略 [${serverName}] (#${serverId}) 的离线告警（在线时的资源与安全监控照常生效）`
+                    : `已恢复 [${serverName}] (#${serverId}) 的离线告警`,
+            )
+        } catch (err: any) {
+            toast.error("操作失败", { description: err?.message })
+        } finally {
+            setTogglingOfflineServerId(null)
+        }
+    }
 
     const messages: AIOpsChatMessage[] = useMemo(
         () => sessionDetail?.messages ?? [],
@@ -1178,6 +1214,41 @@ export default function AIOpsPage() {
                                                 </span>
                                             </div>
                                             <div className="flex flex-wrap items-center gap-2">
+                                                {inc.server_id > 0 &&
+                                                    inc.trigger_type === "offline" && (() => {
+                                                        const isMuted = offlineIgnoreSet.has(
+                                                            inc.server_id,
+                                                        )
+                                                        return (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant={
+                                                                    isMuted ? "secondary" : "outline"
+                                                                }
+                                                                disabled={
+                                                                    togglingOfflineServerId ===
+                                                                    inc.server_id
+                                                                }
+                                                                onClick={() =>
+                                                                    void handleToggleOfflineIgnore(
+                                                                        inc.server_id,
+                                                                        inc.server_name,
+                                                                        !isMuted,
+                                                                    )
+                                                                }
+                                                                className="h-7 gap-1 text-xs"
+                                                            >
+                                                                {togglingOfflineServerId ===
+                                                                    inc.server_id && (
+                                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                                )}
+                                                                {isMuted
+                                                                    ? "已忽略离线 · 点击恢复"
+                                                                    : "🙈 忽略该机离线"}
+                                                            </Button>
+                                                        )
+                                                    })()}
                                                 {inc.server_id > 0 && inc.can_restore_ssh_keys && (
                                                     <Button
                                                         type="button"
@@ -1533,7 +1604,7 @@ export default function AIOpsPage() {
                                 </Label>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
                                 <div className="space-y-1">
                                     <Label htmlFor="patrol_interval_min" className="text-xs">
                                         哨兵扫描间隔 (分钟)
@@ -1624,7 +1695,93 @@ export default function AIOpsPage() {
                                         }
                                     />
                                 </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="offline_threshold_min" className="text-xs">
+                                        离线宽限时间 (分钟)
+                                    </Label>
+                                    <Input
+                                        id="offline_threshold_min"
+                                        type="number"
+                                        min={1}
+                                        max={60}
+                                        value={formState.offline_threshold_min}
+                                        onChange={(e) =>
+                                            setFormState({
+                                                ...formState,
+                                                offline_threshold_min:
+                                                    Number(e.target.value) || 5,
+                                            })
+                                        }
+                                    />
+                                </div>
                             </div>
+
+                            <fieldset className="space-y-2 rounded-lg border bg-muted/15 p-3">
+                                <legend className="px-1 text-xs font-semibold">
+                                    忽略离线告警的服务器（已选 {offlineIgnoreSet.size} 台）
+                                </legend>
+                                <p className="text-[11px] text-muted-foreground">
+                                    针对跨境线路抖动、经常与母鸡闪断的机器：勾选后仅屏蔽其「离线失联」告警，在线时的资源巡检与 SSH 安全防御照常运行。
+                                </p>
+                                {cfgData?.servers && cfgData.servers.length > 0 ? (
+                                    <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 lg:grid-cols-3">
+                                        {cfgData.servers.map((srv) => {
+                                            const checked = offlineIgnoreSet.has(srv.id)
+                                            const cbId = `offline-ignore-srv-${srv.id}`
+                                            return (
+                                                <div
+                                                    key={srv.id}
+                                                    className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                                                        checked
+                                                            ? "border-primary bg-primary/10 font-medium"
+                                                            : "border-border/70 bg-background hover:bg-muted/40"
+                                                    }`}
+                                                >
+                                                    <input
+                                                        id={cbId}
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={(e) => {
+                                                            const next = new Set(offlineIgnoreSet)
+                                                            if (e.target.checked) next.add(srv.id)
+                                                            else next.delete(srv.id)
+                                                            setFormState({
+                                                                ...formState,
+                                                                offline_ignore_server_ids:
+                                                                    formatServerIDSet(next),
+                                                            })
+                                                        }}
+                                                        className="h-3.5 w-3.5 shrink-0 accent-primary"
+                                                    />
+                                                    <label
+                                                        htmlFor={cbId}
+                                                        className="min-w-0 flex-1 cursor-pointer truncate"
+                                                        title={`#${srv.id} ${srv.name}`}
+                                                    >
+                                                        <span className="mr-1 font-mono text-[11px] text-muted-foreground">
+                                                            #{srv.id}
+                                                        </span>
+                                                        {srv.name}
+                                                    </label>
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                ) : (
+                                    <Input
+                                        id="offline_ignore_server_ids"
+                                        type="text"
+                                        value={formState.offline_ignore_server_ids}
+                                        onChange={(e) =>
+                                            setFormState({
+                                                ...formState,
+                                                offline_ignore_server_ids: e.target.value,
+                                            })
+                                        }
+                                        placeholder="逗号分隔服务器 ID，如 37,12"
+                                    />
+                                )}
+                            </fieldset>
 
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                 <div className="space-y-1">

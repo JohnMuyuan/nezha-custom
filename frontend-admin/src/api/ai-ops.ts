@@ -1,5 +1,10 @@
 import { FetcherMethod, fetcher } from "./api"
 
+export interface AIOpsServerOption {
+    id: number
+    name: string
+}
+
 export interface AIOpsConfigView {
     enabled: boolean
     small_base_url: string
@@ -16,6 +21,8 @@ export interface AIOpsConfigView {
     mem_threshold: number
     disk_threshold: number
     cooldown_min: number
+    offline_threshold_min: number
+    offline_ignore_server_ids: string
     auto_self_heal: boolean
     notification_group_id: number
     telegram_enabled: boolean
@@ -29,6 +36,7 @@ export interface AIOpsConfigView {
     trusted_ssh_ips: string
     outbound_spike_mbps: number
     conn_spike_threshold: number
+    servers?: AIOpsServerOption[]
 }
 
 export interface AIOpsConfigUpdatePayload {
@@ -45,6 +53,8 @@ export interface AIOpsConfigUpdatePayload {
     mem_threshold: number
     disk_threshold: number
     cooldown_min: number
+    offline_threshold_min: number
+    offline_ignore_server_ids: string
     auto_self_heal: boolean
     notification_group_id: number
     telegram_enabled: boolean
@@ -242,6 +252,31 @@ export function restoreServerSSHKeys(serverId: number) {
         FetcherMethod.POST,
         `/api/v1/ai-ops/servers/${serverId}/restore-ssh-keys`,
     )
+}
+
+export function toggleServerOfflineIgnore(serverId: number, ignore: boolean) {
+    return fetcher<AIOpsConfigView>(
+        FetcherMethod.POST,
+        `/api/v1/ai-ops/servers/${serverId}/toggle-offline-ignore`,
+        { ignore },
+    )
+}
+
+export function parseServerIDSet(csv?: string): Set<number> {
+    const out = new Set<number>()
+    if (!csv) return out
+    for (const token of csv.split(/[,，;\s]+/)) {
+        const n = Number(token.trim())
+        if (Number.isInteger(n) && n > 0) out.add(n)
+    }
+    return out
+}
+
+export function formatServerIDSet(set: Set<number>): string {
+    return Array.from(set)
+        .filter((n) => Number.isInteger(n) && n > 0)
+        .sort((a, b) => a - b)
+        .join(",")
 }
 
 export function parseToolSteps(raw?: string): AIOpsToolStep[] {

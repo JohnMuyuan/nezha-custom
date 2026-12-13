@@ -27,13 +27,15 @@ type AIOpsConfig struct {
 	LargeModel    string `json:"large_model"`
 
 	// 本地零成本哨兵与巡检参数
-	PatrolIntervalMin   int     `json:"patrol_interval_min"`   // 哨兵扫描间隔（分钟，默认 3）
-	CPUThreshold        float64 `json:"cpu_threshold"`         // CPU 告警阈值 %（默认 88）
-	MemThreshold        float64 `json:"mem_threshold"`         // 内存告警阈值 %（默认 90）
-	DiskThreshold       float64 `json:"disk_threshold"`        // 硬盘告警阈值 %（默认 88）
-	CooldownMin         int     `json:"cooldown_min"`          // 同机同类异常冷却分钟（默认 60）
-	AutoSelfHeal        bool    `json:"auto_self_heal"`        // 后台无人巡检时是否允许自动修复操作（默认 false=仅只读诊断）
-	NotificationGroupID uint64  `json:"notification_group_id"` // 诊断报告推送的通知分组 ID（0=不推通知组）
+	PatrolIntervalMin      int     `json:"patrol_interval_min"`       // 哨兵扫描间隔（分钟，默认 3）
+	CPUThreshold           float64 `json:"cpu_threshold"`             // CPU 告警阈值 %（默认 88）
+	MemThreshold           float64 `json:"mem_threshold"`             // 内存告警阈值 %（默认 90）
+	DiskThreshold          float64 `json:"disk_threshold"`            // 硬盘告警阈值 %（默认 88）
+	CooldownMin            int     `json:"cooldown_min"`              // 同机同类异常冷却分钟（默认 60）
+	OfflineThresholdMin    int     `json:"offline_threshold_min"`     // 离线告警宽限分钟（默认 5，减少线路抖动误报）
+	OfflineIgnoreServerIDs string  `json:"offline_ignore_server_ids"` // 逗号分隔的忽略离线告警服务器 ID（如 "37,12"）
+	AutoSelfHeal           bool    `json:"auto_self_heal"`            // 后台无人巡检时是否允许自动修复操作（默认 false=仅只读诊断）
+	NotificationGroupID    uint64  `json:"notification_group_id"`     // 诊断报告推送的通知分组 ID（0=不推通知组）
 
 	// Telegram 双向机器人联动
 	TelegramEnabled        bool   `json:"telegram_enabled"`
@@ -52,36 +54,45 @@ type AIOpsConfig struct {
 	ConnSpikeThreshold       uint64  `json:"conn_spike_threshold"`  // 疑似网站被攻击 TCP+UDP 连接数阈值（默认 1200）
 }
 
+// AIOpsServerOption is a lightweight server choice for AI Ops exclusion pickers.
+type AIOpsServerOption struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+}
+
 // AIOpsConfigView is the admin-facing DTO with masked secrets.
 type AIOpsConfigView struct {
-	Enabled                bool    `json:"enabled"`
-	SmallBaseURL           string  `json:"small_base_url"`
-	SmallAPIKeyMasked      string  `json:"small_api_key_masked"`
-	HasSmallKey            bool    `json:"has_small_key"`
-	SmallModel             string  `json:"small_model"`
-	ShareProvider          bool    `json:"share_provider"`
-	LargeBaseURL           string  `json:"large_base_url"`
-	LargeAPIKeyMasked      string  `json:"large_api_key_masked"`
-	HasLargeKey            bool    `json:"has_large_key"`
-	LargeModel             string  `json:"large_model"`
-	PatrolIntervalMin      int     `json:"patrol_interval_min"`
-	CPUThreshold           float64 `json:"cpu_threshold"`
-	MemThreshold           float64 `json:"mem_threshold"`
-	DiskThreshold          float64 `json:"disk_threshold"`
-	CooldownMin            int     `json:"cooldown_min"`
-	AutoSelfHeal           bool    `json:"auto_self_heal"`
-	NotificationGroupID    uint64  `json:"notification_group_id"`
-	TelegramEnabled        bool    `json:"telegram_enabled"`
-	TelegramBotTokenMasked string  `json:"telegram_bot_token_masked"`
-	HasTelegramToken       bool    `json:"has_telegram_token"`
-	TelegramEndpoint       string  `json:"telegram_endpoint"`
-	TelegramAllowedChatIDs string  `json:"telegram_allowed_chat_ids"`
-	SecurityEnabled        bool    `json:"security_enabled"`
-	SecurityAutoRespond    bool    `json:"security_auto_respond"`
-	SecurityIntervalMin    int     `json:"security_interval_min"`
-	TrustedSSHIPS          string  `json:"trusted_ssh_ips"`
-	OutboundSpikeMbps      float64 `json:"outbound_spike_mbps"`
-	ConnSpikeThreshold     uint64  `json:"conn_spike_threshold"`
+	Enabled                bool                `json:"enabled"`
+	SmallBaseURL           string              `json:"small_base_url"`
+	SmallAPIKeyMasked      string              `json:"small_api_key_masked"`
+	HasSmallKey            bool                `json:"has_small_key"`
+	SmallModel             string              `json:"small_model"`
+	ShareProvider          bool                `json:"share_provider"`
+	LargeBaseURL           string              `json:"large_base_url"`
+	LargeAPIKeyMasked      string              `json:"large_api_key_masked"`
+	HasLargeKey            bool                `json:"has_large_key"`
+	LargeModel             string              `json:"large_model"`
+	PatrolIntervalMin      int                 `json:"patrol_interval_min"`
+	CPUThreshold           float64             `json:"cpu_threshold"`
+	MemThreshold           float64             `json:"mem_threshold"`
+	DiskThreshold          float64             `json:"disk_threshold"`
+	CooldownMin            int                 `json:"cooldown_min"`
+	OfflineThresholdMin    int                 `json:"offline_threshold_min"`
+	OfflineIgnoreServerIDs string              `json:"offline_ignore_server_ids"`
+	AutoSelfHeal           bool                `json:"auto_self_heal"`
+	NotificationGroupID    uint64              `json:"notification_group_id"`
+	TelegramEnabled        bool                `json:"telegram_enabled"`
+	TelegramBotTokenMasked string              `json:"telegram_bot_token_masked"`
+	HasTelegramToken       bool                `json:"has_telegram_token"`
+	TelegramEndpoint       string              `json:"telegram_endpoint"`
+	TelegramAllowedChatIDs string              `json:"telegram_allowed_chat_ids"`
+	SecurityEnabled        bool                `json:"security_enabled"`
+	SecurityAutoRespond    bool                `json:"security_auto_respond"`
+	SecurityIntervalMin    int                 `json:"security_interval_min"`
+	TrustedSSHIPS          string              `json:"trusted_ssh_ips"`
+	OutboundSpikeMbps      float64             `json:"outbound_spike_mbps"`
+	ConnSpikeThreshold     uint64              `json:"conn_spike_threshold"`
+	Servers                []AIOpsServerOption `json:"servers,omitempty"`
 }
 
 // AIOpsConfigUpdateForm accepts updates from the admin UI.
@@ -101,6 +112,8 @@ type AIOpsConfigUpdateForm struct {
 	MemThreshold           float64 `json:"mem_threshold"`
 	DiskThreshold          float64 `json:"disk_threshold"`
 	CooldownMin            int     `json:"cooldown_min"`
+	OfflineThresholdMin    int     `json:"offline_threshold_min"`
+	OfflineIgnoreServerIDs string  `json:"offline_ignore_server_ids"`
 	AutoSelfHeal           bool    `json:"auto_self_heal"`
 	NotificationGroupID    uint64  `json:"notification_group_id"`
 	TelegramEnabled        bool    `json:"telegram_enabled"`
@@ -151,6 +164,8 @@ func (c *AIOpsConfig) ToView() AIOpsConfigView {
 		MemThreshold:           c.MemThreshold,
 		DiskThreshold:          c.DiskThreshold,
 		CooldownMin:            c.CooldownMin,
+		OfflineThresholdMin:    c.OfflineThresholdMin,
+		OfflineIgnoreServerIDs: c.OfflineIgnoreServerIDs,
 		AutoSelfHeal:           c.AutoSelfHeal,
 		NotificationGroupID:    c.NotificationGroupID,
 		TelegramEnabled:        c.TelegramEnabled,
