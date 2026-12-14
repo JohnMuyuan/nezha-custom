@@ -9,6 +9,7 @@ import (
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/rpc"
+	"github.com/nezhahq/nezha/service/singleton"
 )
 
 // server.exec — 非交互一次性命令。
@@ -104,10 +105,16 @@ func handleServerExec(c *gin.Context, raw json.RawMessage) (any, error) {
 		MaxOutputBytes: args.MaxOutputBytes,
 	}
 
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.RecordPanelAdminActivity(args.ServerID, "MCP 远程命令 (server.exec)", args.Cmd)
+	}
 	timeout := callAgentTimeout(args.TimeoutSeconds, 30)
 	raw2, err := rpc.CallAgent(c.Request.Context(), args.ServerID, model.TaskTypeExec, req, timeout)
 	if err != nil {
 		return nil, err
+	}
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.RecordPanelAdminActivity(args.ServerID, "MCP 远程命令 (server.exec)", args.Cmd)
 	}
 	var res model.ExecResult
 	if err := json.Unmarshal(raw2, &res); err != nil {

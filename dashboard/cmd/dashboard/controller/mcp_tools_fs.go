@@ -10,6 +10,7 @@ import (
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/rpc"
+	"github.com/nezhahq/nezha/service/singleton"
 )
 
 const fsCallTimeout = 30 * time.Second
@@ -269,6 +270,9 @@ func handleFsWrite(c *gin.Context, raw json.RawMessage) (any, error) {
 			return nil, errMCPInvalidArgs("if_match_sha256 must be 64 hex chars")
 		}
 	}
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.RecordPanelAdminActivity(args.ServerID, "MCP 文件写入 (fs.write)", args.Path)
+	}
 	out, err := rpc.CallAgent(c.Request.Context(), args.ServerID, model.TaskTypeFsWrite,
 		model.FsWriteRequest{
 			Path:          args.Path,
@@ -311,6 +315,9 @@ func handleFsDelete(c *gin.Context, raw json.RawMessage) (any, error) {
 	}
 	if err := validateTransferPath(args.Path); err != nil {
 		return nil, err
+	}
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.RecordPanelAdminActivity(args.ServerID, "MCP 文件删除 (fs.delete)", args.Path)
 	}
 	out, err := rpc.CallAgent(c.Request.Context(), args.ServerID, model.TaskTypeFsDelete,
 		model.FsDeleteRequest{Path: args.Path, Recursive: args.Recursive}, fsCallTimeout)

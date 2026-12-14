@@ -21,6 +21,20 @@ const (
 	aiHalfOutputBytes    = 7500
 )
 
+type interactiveAdminOpsCtxKey struct{}
+
+func withInteractiveAdminOps(ctx context.Context, source string) context.Context {
+	return context.WithValue(ctx, interactiveAdminOpsCtxKey{}, source)
+}
+
+func interactiveAdminOpsSource(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(interactiveAdminOpsCtxKey{}).(string)
+	return v
+}
+
 var (
 	// Hard red-line patterns that are ALWAYS blocked even in autonomous ops mode.
 	redLinePatterns = []*regexp.Regexp{
@@ -435,8 +449,18 @@ func (ao *AIOpsClass) executeToolCall(
 		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
+		// Record authenticated interactive admin commands executed via AI Ops chat/Telegram
+		// so the security sentinel recognizes panel-initiated file changes immediately.
+		adminOpsSrc := interactiveAdminOpsSource(ctx)
+		if !readOnly && adminOpsSrc != "" {
+			ao.RecordPanelAdminActivity(srv.ID, adminOpsSrc, truncateRunesHeadTail(args.Command, 80))
+		}
+
 		wrappedCmd := wrapCommandForAgent(srv, args.Command)
 		out, okExec, err := ao.DispatchAgentCommand(cmdCtx, srv, wrappedCmd)
+		if !readOnly && adminOpsSrc != "" {
+			ao.RecordPanelAdminActivity(srv.ID, adminOpsSrc, truncateRunesHeadTail(args.Command, 80))
+		}
 		truncated := truncateCommandOutput(out)
 		step.Output = truncated
 		if err != nil {

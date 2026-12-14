@@ -79,6 +79,9 @@ func createTerminal(c *gin.Context) (*model.CreateTerminalResponse, error) {
 		cleanup()
 		return nil, err
 	}
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.BeginPanelSession(streamId, server.ID, "Web终端 (WebSSH)", c.ClientIP())
+	}
 
 	return &model.CreateTerminalResponse{
 		SessionID:  streamId,
@@ -107,6 +110,9 @@ func terminalStream(c *gin.Context) (any, error) {
 		return nil, err
 	}
 	defer rpc.NezhaHandlerSingleton.CloseStream(streamId)
+	if singleton.AIOpsShared != nil {
+		defer singleton.AIOpsShared.EndPanelSession(streamId)
+	}
 
 	wsConn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {

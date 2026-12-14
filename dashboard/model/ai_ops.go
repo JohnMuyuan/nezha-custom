@@ -16,15 +16,17 @@ type AIOpsConfig struct {
 	Enabled bool `json:"enabled"`
 
 	// 低级模型（值班班长：定时巡检与异常初筛）
-	SmallBaseURL string `json:"small_base_url"`
-	SmallAPIKey  string `json:"-"`
-	SmallModel   string `json:"small_model"`
+	SmallBaseURL         string `json:"small_base_url"`
+	SmallAPIKey          string `json:"-"`
+	SmallModel           string `json:"small_model"`
+	SmallReasoningEffort string `json:"small_reasoning_effort"` // "" | none | minimal | low | medium | high | xhigh
 
 	// 高级模型（主治医生 & 运维管家：深度排障与对话执行）
-	ShareProvider bool   `json:"share_provider"` // 与低级模型共用 BaseURL 和 APIKey
-	LargeBaseURL  string `json:"large_base_url"`
-	LargeAPIKey   string `json:"-"`
-	LargeModel    string `json:"large_model"`
+	ShareProvider        bool   `json:"share_provider"` // 与低级模型共用 BaseURL 和 APIKey
+	LargeBaseURL         string `json:"large_base_url"`
+	LargeAPIKey          string `json:"-"`
+	LargeModel           string `json:"large_model"`
+	LargeReasoningEffort string `json:"large_reasoning_effort"` // "" | none | minimal | low | medium | high | xhigh
 
 	// 本地零成本哨兵与巡检参数
 	PatrolIntervalMin      int     `json:"patrol_interval_min"`       // 哨兵扫描间隔（分钟，默认 3）
@@ -67,11 +69,13 @@ type AIOpsConfigView struct {
 	SmallAPIKeyMasked      string              `json:"small_api_key_masked"`
 	HasSmallKey            bool                `json:"has_small_key"`
 	SmallModel             string              `json:"small_model"`
+	SmallReasoningEffort   string              `json:"small_reasoning_effort"`
 	ShareProvider          bool                `json:"share_provider"`
 	LargeBaseURL           string              `json:"large_base_url"`
 	LargeAPIKeyMasked      string              `json:"large_api_key_masked"`
 	HasLargeKey            bool                `json:"has_large_key"`
 	LargeModel             string              `json:"large_model"`
+	LargeReasoningEffort   string              `json:"large_reasoning_effort"`
 	PatrolIntervalMin      int                 `json:"patrol_interval_min"`
 	CPUThreshold           float64             `json:"cpu_threshold"`
 	MemThreshold           float64             `json:"mem_threshold"`
@@ -103,10 +107,12 @@ type AIOpsConfigUpdateForm struct {
 	SmallBaseURL           string  `json:"small_base_url"`
 	SmallAPIKey            string  `json:"small_api_key"`
 	SmallModel             string  `json:"small_model"`
+	SmallReasoningEffort   string  `json:"small_reasoning_effort"`
 	ShareProvider          bool    `json:"share_provider"`
 	LargeBaseURL           string  `json:"large_base_url"`
 	LargeAPIKey            string  `json:"large_api_key"`
 	LargeModel             string  `json:"large_model"`
+	LargeReasoningEffort   string  `json:"large_reasoning_effort"`
 	PatrolIntervalMin      int     `json:"patrol_interval_min"`
 	CPUThreshold           float64 `json:"cpu_threshold"`
 	MemThreshold           float64 `json:"mem_threshold"`
@@ -147,6 +153,17 @@ func IsMaskedUnchanged(input, existing string) bool {
 	return trimmed == MaskSecret(existing)
 }
 
+// NormalizeReasoningEffort restricts user-provided reasoning effort to standard values.
+// Empty string means omit the reasoning_effort field (use upstream/model default).
+func NormalizeReasoningEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none", "minimal", "low", "medium", "high", "xhigh":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
 func (c *AIOpsConfig) ToView() AIOpsConfigView {
 	return AIOpsConfigView{
 		Enabled:                c.Enabled,
@@ -154,11 +171,13 @@ func (c *AIOpsConfig) ToView() AIOpsConfigView {
 		SmallAPIKeyMasked:      MaskSecret(c.SmallAPIKey),
 		HasSmallKey:            strings.TrimSpace(c.SmallAPIKey) != "",
 		SmallModel:             c.SmallModel,
+		SmallReasoningEffort:   NormalizeReasoningEffort(c.SmallReasoningEffort),
 		ShareProvider:          c.ShareProvider,
 		LargeBaseURL:           c.LargeBaseURL,
 		LargeAPIKeyMasked:      MaskSecret(c.LargeAPIKey),
 		HasLargeKey:            strings.TrimSpace(c.LargeAPIKey) != "",
 		LargeModel:             c.LargeModel,
+		LargeReasoningEffort:   NormalizeReasoningEffort(c.LargeReasoningEffort),
 		PatrolIntervalMin:      c.PatrolIntervalMin,
 		CPUThreshold:           c.CPUThreshold,
 		MemThreshold:           c.MemThreshold,

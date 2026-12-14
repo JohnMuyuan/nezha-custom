@@ -7,13 +7,18 @@ import {
     type AIOpsSessionDetail,
     type AIOpsToolStep,
     LLM_PROVIDER_PRESETS,
+    REASONING_EFFORT_OPTIONS,
     cancelAIOpsSession,
     clearAIOpsIncidents,
     deleteAIOpsSession,
+    extractIncidentRollbackBrief,
+    formatReasoningEffortLabel,
     formatServerIDSet,
+    hasQuarantinedSSHKeysAction,
     parseServerIDSet,
     parseToolSteps,
     postAIOpsChat,
+    restoreIncidentQuarantinedSSHKeys,
     restoreServerSSHKeys,
     testAIOpsModel,
     toggleServerOfflineIgnore,
@@ -396,10 +401,12 @@ export default function AIOpsPage() {
         small_base_url: "https://api.deepseek.com/v1",
         small_api_key: "",
         small_model: "deepseek-chat",
+        small_reasoning_effort: "",
         share_provider: true,
         large_base_url: "",
         large_api_key: "",
         large_model: "deepseek-reasoner",
+        large_reasoning_effort: "",
         patrol_interval_min: 3,
         cpu_threshold: 88,
         mem_threshold: 90,
@@ -422,11 +429,17 @@ export default function AIOpsPage() {
     })
     const [savingCfg, setSavingCfg] = useState(false)
     const [testingTier, setTestingTier] = useState<"small" | "large" | null>(null)
+    const [chatReasoningEffort, setChatReasoningEffort] = useState<string>("")
     const [restoringSSHServerId, setRestoringSSHServerId] = useState<number | null>(null)
+    const [restoringQuarantineIncId, setRestoringQuarantineIncId] = useState<number | null>(null)
     const [togglingOfflineServerId, setTogglingOfflineServerId] = useState<number | null>(null)
     const [pendingRestoreSSHInc, setPendingRestoreSSHInc] = useState<AIOpsIncident | null>(null)
+    const [pendingRestoreQuarantineInc, setPendingRestoreQuarantineInc] =
+        useState<AIOpsIncident | null>(null)
     const restoreSSHDialogRef = useRef<HTMLDialogElement>(null)
+    const restoreQuarantineDialogRef = useRef<HTMLDialogElement>(null)
     const restoreSSHTitleId = useId()
+    const restoreQuarantineTitleId = useId()
     const hydratedCfgRef = useRef(false)
     const autoSelectedSessionRef = useRef(false)
 
@@ -436,10 +449,12 @@ export default function AIOpsPage() {
             small_base_url: view.small_base_url || "https://api.deepseek.com/v1",
             small_api_key: view.small_api_key_masked || "",
             small_model: view.small_model || "deepseek-chat",
+            small_reasoning_effort: view.small_reasoning_effort || "",
             share_provider: view.share_provider,
             large_base_url: view.large_base_url || "",
             large_api_key: view.large_api_key_masked || "",
             large_model: view.large_model || "deepseek-reasoner",
+            large_reasoning_effort: view.large_reasoning_effort || "",
             patrol_interval_min: view.patrol_interval_min || 3,
             cpu_threshold: view.cpu_threshold || 88,
             mem_threshold: view.mem_threshold || 90,
@@ -542,10 +557,14 @@ export default function AIOpsPage() {
         if (!text || submittingChat || isSessionRunning) return
         setSubmittingChat(true)
         try {
-            const res = await postAIOpsChat({
+            const payload: { session_id: number; prompt: string; reasoning_effort?: string } = {
                 session_id: selectedSessionId,
                 prompt: text,
-            })
+            }
+            if (chatReasoningEffort) {
+                payload.reasoning_effort = chatReasoningEffort
+            }
+            const res = await postAIOpsChat(payload)
             setPromptInput("")
             setSelectedSessionId(res.session_id)
             await mutateSessions()
@@ -622,6 +641,10 @@ export default function AIOpsPage() {
                         ? formState.small_api_key
                         : formState.large_api_key,
                 model: tier === "small" ? formState.small_model : formState.large_model,
+                reasoning_effort:
+                    tier === "small"
+                        ? formState.small_reasoning_effort
+                        : formState.large_reasoning_effort,
                 share_provider: formState.share_provider,
             })
             toast.success(
@@ -717,7 +740,8 @@ export default function AIOpsPage() {
         if (submittingChat) return
         setSubmittingChat(true)
         try {
-            const unbanPrompt = `管理员确认刚才在服务器「${inc.server_name}」(server_id=${inc.server_id}) 执行的自动应急反制属于误伤或需要撤销。请立刻通过 Agent 上机查看该次反制报告中封禁的 IP 规则与 /root/ai-sec-quarantine/ 备份，帮我立即解除对应的防火墙封禁（iptables / nft / ufw）并按需恢复备份，验证恢复正常后向我汇报：\n\n${inc.large_report}`
+            const rollbackBrief = extractIncidentRollbackBrief(inc)
+            const unbanPrompt = `我是本机管理员。刚才自动安全巡检对服务器「${inc.server_name}」(server_id=${inc.server_id}) 执行的隔离/防火墙处置属于我本人操作引起的误伤，我现在明确授权并要求你立刻调用 exec_on_server 将本次处置全部撤销并恢复原状（包括恢复 /root/ai-sec-quarantine/ 备份文件并保持正确权限、解除对应的 nft / iptables / ufw 封禁规则或服务修改），完成后验证恢复结果向我汇报：\n\n${rollbackBrief}`
             const res = await postAIOpsChat({
                 session_id: 0,
                 title: `🔓 误伤解禁：${inc.server_name}`,
@@ -734,6 +758,35 @@ export default function AIOpsPage() {
             })
         } finally {
             setSubmittingChat(false)
+        }
+    }
+
+    const executeRestoreQuarantinedSSHKeys = async (inc: AIOpsIncident) => {
+        setRestoringQuarantineIncId(inc.id)
+        try {
+            const res = await restoreIncidentQuarantinedSSHKeys(inc.id)
+            toast.success("被隔离的 SSH 公钥已直接还原！", {
+                description: res?.message,
+            })
+            await mutateIncidents()
+        } catch (err: any) {
+            toast.error("恢复被隔离 SSH 公钥失败", {
+                description: err?.message || "请检查服务器在线状态或隔离文件是否存在",
+            })
+        } finally {
+            setRestoringQuarantineIncId(null)
+        }
+    }
+
+    const handleRestoreQuarantineDialogClose = () => {
+        const dlg = restoreQuarantineDialogRef.current
+        if (!dlg) return
+        const choice = dlg.returnValue
+        dlg.returnValue = ""
+        const target = pendingRestoreQuarantineInc
+        setPendingRestoreQuarantineInc(null)
+        if (choice === "confirm" && target) {
+            void executeRestoreQuarantinedSSHKeys(target)
         }
     }
 
@@ -1038,6 +1091,42 @@ export default function AIOpsPage() {
                                     </div>
                                 )}
 
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                                    <div className="flex items-center gap-2">
+                                        <Label
+                                            htmlFor="chat_reasoning_effort"
+                                            className="shrink-0 text-[11px] font-medium text-muted-foreground"
+                                        >
+                                            本轮思考强度
+                                        </Label>
+                                        <select
+                                            id="chat_reasoning_effort"
+                                            name="chat_reasoning_effort"
+                                            value={chatReasoningEffort}
+                                            onChange={(e) => setChatReasoningEffort(e.target.value)}
+                                            className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                        >
+                                            <option value="">
+                                                跟随全局（当前：
+                                                {formatReasoningEffortLabel(
+                                                    cfgData?.large_reasoning_effort,
+                                                )}
+                                                ）
+                                            </option>
+                                            {REASONING_EFFORT_OPTIONS.filter(
+                                                (opt) => opt.value !== "",
+                                            ).map((opt) => (
+                                                <option key={opt.value} value={opt.value}>
+                                                    {opt.shortLabel} ({opt.value})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <span className="truncate">
+                                        调低思考强度可显著加快上机排查与验证速度
+                                    </span>
+                                </div>
+
                                 <div className="flex items-end gap-2">
                                     <Label htmlFor="ai-ops-chat-input" className="sr-only">
                                         输入运维指令
@@ -1164,7 +1253,7 @@ export default function AIOpsPage() {
                                             if (isVerifiedBenign) {
                                                 return (
                                                     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                                        🟢 高级专家复核：正常变更（非入侵）
+                                                        🟢 已确认正常变更（非入侵）
                                                     </span>
                                                 )
                                             }
@@ -1289,6 +1378,28 @@ export default function AIOpsPage() {
                                                             一键让 AI 按此建议去处理
                                                         </Button>
                                                     )}
+                                                {hasQuarantinedSSHKeysAction(inc) && (
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="default"
+                                                        disabled={
+                                                            restoringQuarantineIncId === inc.id
+                                                        }
+                                                        onClick={() => {
+                                                            setPendingRestoreQuarantineInc(inc)
+                                                            restoreQuarantineDialogRef.current?.showModal()
+                                                        }}
+                                                        className="h-7 gap-1.5 text-xs"
+                                                    >
+                                                        {restoringQuarantineIncId === inc.id ? (
+                                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                        ) : (
+                                                            <KeyRound className="h-3.5 w-3.5" />
+                                                        )}
+                                                        一键恢复被隔离公钥（免 AI）
+                                                    </Button>
+                                                )}
                                                 {inc.server_id > 0 &&
                                                     inc.status === "healed" &&
                                                     isSecurityEvent &&
@@ -1461,6 +1572,37 @@ export default function AIOpsPage() {
                                         placeholder="deepseek-chat"
                                     />
                                 </div>
+
+                                <div className="space-y-1">
+                                    <Label htmlFor="small_reasoning_effort" className="text-xs">
+                                        低级模型思考强度 (reasoning_effort)
+                                    </Label>
+                                    <select
+                                        id="small_reasoning_effort"
+                                        name="small_reasoning_effort"
+                                        aria-describedby="small_reasoning_effort_help"
+                                        value={formState.small_reasoning_effort}
+                                        onChange={(e) =>
+                                            setFormState({
+                                                ...formState,
+                                                small_reasoning_effort: e.target.value,
+                                            })
+                                        }
+                                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                    >
+                                        {REASONING_EFFORT_OPTIONS.map((opt) => (
+                                            <option key={opt.value || "default"} value={opt.value}>
+                                                {opt.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <p
+                                        id="small_reasoning_effort_help"
+                                        className="text-[11px] text-muted-foreground"
+                                    >
+                                        控制初筛与巡检简报的推理深度（若上游模型不支持某档位将自动降级或省略，不会报错）。
+                                    </p>
+                                </div>
                             </fieldset>
 
                             {/* 高级模型 */}
@@ -1578,6 +1720,37 @@ export default function AIOpsPage() {
                                         }
                                         placeholder="deepseek-reasoner"
                                     />
+                                </div>
+
+                                <div className="space-y-1">
+                                    <Label htmlFor="large_reasoning_effort" className="text-xs">
+                                        高级模型思考强度 (reasoning_effort)
+                                    </Label>
+                                    <select
+                                        id="large_reasoning_effort"
+                                        name="large_reasoning_effort"
+                                        aria-describedby="large_reasoning_effort_help"
+                                        value={formState.large_reasoning_effort}
+                                        onChange={(e) =>
+                                            setFormState({
+                                                ...formState,
+                                                large_reasoning_effort: e.target.value,
+                                            })
+                                        }
+                                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                                    >
+                                        {REASONING_EFFORT_OPTIONS.map((opt) => (
+                                            <option key={opt.value || "default"} value={opt.value}>
+                                                {opt.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <p
+                                        id="large_reasoning_effort_help"
+                                        className="text-[11px] text-muted-foreground"
+                                    >
+                                        控制安全上机验证、巡检排障、对话与 Telegram 默认思考强度；推荐选「低强度 (low)」或「极简思考 (minimal)」大幅缩短上机验证耗时。
+                                    </p>
                                 </div>
                             </fieldset>
                         </div>
@@ -2125,6 +2298,31 @@ export default function AIOpsPage() {
                         取消
                     </Button>
                     <Button type="submit" value="confirm" variant="destructive" size="sm">
+                        确认立即恢复公钥
+                    </Button>
+                </form>
+            </dialog>
+
+            <dialog
+                ref={restoreQuarantineDialogRef}
+                aria-labelledby={restoreQuarantineTitleId}
+                onClose={handleRestoreQuarantineDialogClose}
+                className="m-auto w-[min(92vw,440px)] rounded-xl border bg-card p-5 text-card-foreground shadow-xl backdrop:bg-black/55 backdrop:backdrop-blur-xs"
+            >
+                <h2 id={restoreQuarantineTitleId} className="text-base font-bold">
+                    确认直接恢复被隔离的 SSH 公钥？
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    将不经过 AI 大模型，直接通过探针 Agent 从服务器{" "}
+                    <strong>{pendingRestoreQuarantineInc?.server_name}</strong> 的{" "}
+                    <code>/root/ai-sec-quarantine/</code> 隔离备份（或面板快照）把公钥写回{" "}
+                    <code>/root/.ssh/authorized_keys</code> 并同步监控基线，避免再次触发误报。
+                </p>
+                <form method="dialog" className="mt-4 flex justify-end gap-2">
+                    <Button type="submit" value="cancel" variant="outline" size="sm" autoFocus>
+                        取消
+                    </Button>
+                    <Button type="submit" value="confirm" variant="default" size="sm">
                         确认立即恢复公钥
                     </Button>
                 </form>

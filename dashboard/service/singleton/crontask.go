@@ -355,6 +355,9 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 					}
 					// An alert command can still be sending after timeout. Keep
 					// its control lease until the actual transport send exits.
+					if AIOpsShared != nil {
+						AIOpsShared.RecordPanelAdminActivity(s.ID, "面板告警触发任务", cr.Name)
+					}
 					if err := s.SendTaskGuarded(&pb.Task{
 						Id:   cr.ID,
 						Data: cr.Command,
@@ -395,6 +398,9 @@ func CronTrigger(cr *model.Cron, triggerServer ...uint64) func() {
 				}
 				// The agent can answer as soon as the queued task is sent, so
 				// reserve first and roll back when the task was never queued.
+				if AIOpsShared != nil {
+					AIOpsShared.RecordPanelAdminActivity(s.ID, "面板计划/手动任务", cr.Name)
+				}
 				if err := s.QueueTaskGuarded(&pb.Task{
 					Id:   cr.ID,
 					Data: cr.Command,

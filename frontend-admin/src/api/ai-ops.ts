@@ -1,5 +1,29 @@
 import { FetcherMethod, fetcher } from "./api"
 
+export type ReasoningEffort = "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+
+export interface ReasoningEffortOption {
+    value: ReasoningEffort
+    label: string
+    shortLabel: string
+}
+
+export const REASONING_EFFORT_OPTIONS: ReasoningEffortOption[] = [
+    { value: "", label: "跟随模型默认（不传 reasoning_effort）", shortLabel: "默认" },
+    { value: "none", label: "关闭思考 (none) — 不支持时自动降级", shortLabel: "关闭" },
+    { value: "minimal", label: "极简思考 (minimal) — 响应最快，适合快速核查", shortLabel: "极简" },
+    { value: "low", label: "低强度 (low) — 推荐：上机验证快、兼顾准确", shortLabel: "低" },
+    { value: "medium", label: "中强度 (medium) — 速度与推理均衡", shortLabel: "中" },
+    { value: "high", label: "高强度 (high) — 复杂故障深度推理", shortLabel: "高" },
+    { value: "xhigh", label: "极高强度 (xhigh) — 极难问题深度分析", shortLabel: "极高" },
+]
+
+export function formatReasoningEffortLabel(value?: string): string {
+    const normalized = (value || "").trim().toLowerCase()
+    const match = REASONING_EFFORT_OPTIONS.find((opt) => opt.value === normalized)
+    return match ? match.shortLabel : "默认"
+}
+
 export interface AIOpsServerOption {
     id: number
     name: string
@@ -11,11 +35,13 @@ export interface AIOpsConfigView {
     small_api_key_masked: string
     has_small_key: boolean
     small_model: string
+    small_reasoning_effort: string
     share_provider: boolean
     large_base_url: string
     large_api_key_masked: string
     has_large_key: boolean
     large_model: string
+    large_reasoning_effort: string
     patrol_interval_min: number
     cpu_threshold: number
     mem_threshold: number
@@ -44,10 +70,12 @@ export interface AIOpsConfigUpdatePayload {
     small_base_url: string
     small_api_key: string
     small_model: string
+    small_reasoning_effort: string
     share_provider: boolean
     large_base_url: string
     large_api_key: string
     large_model: string
+    large_reasoning_effort: string
     patrol_interval_min: number
     cpu_threshold: number
     mem_threshold: number
@@ -208,16 +236,22 @@ export function testAIOpsModel(payload: {
     base_url: string
     api_key: string
     model: string
+    reasoning_effort?: string
     share_provider: boolean
 }) {
-    return fetcher<{ reply: string; latency_ms: number }>(
+    return fetcher<{ reply: string; effective_reasoning_effort?: string; latency_ms: number }>(
         FetcherMethod.POST,
         "/api/v1/ai-ops/test-model",
         payload,
     )
 }
 
-export function postAIOpsChat(payload: { session_id: number; prompt: string; title?: string }) {
+export function postAIOpsChat(payload: {
+    session_id: number
+    prompt: string
+    title?: string
+    reasoning_effort?: string
+}) {
     return fetcher<{ session_id: number; message_id: number }>(
         FetcherMethod.POST,
         "/api/v1/ai-ops/chat",
@@ -252,6 +286,59 @@ export function restoreServerSSHKeys(serverId: number) {
         FetcherMethod.POST,
         `/api/v1/ai-ops/servers/${serverId}/restore-ssh-keys`,
     )
+}
+
+export function restoreIncidentQuarantinedSSHKeys(incidentId: number) {
+    return fetcher<{ restored: boolean; message: string }>(
+        FetcherMethod.POST,
+        `/api/v1/ai-ops/incidents/${incidentId}/restore-quarantined-keys`,
+    )
+}
+
+export function hasQuarantinedSSHKeysAction(inc: AIOpsIncident): boolean {
+    if (inc.status !== "healed" || inc.server_id <= 0) return false
+    const combined = `${inc.large_report || ""}\n${inc.tool_steps_json || ""}`
+    if (combined.includes("/root/ai-sec-quarantine/authorized_keys")) return true
+    return Boolean(inc.trigger_summary?.includes("/root/.ssh/authorized_keys"))
+}
+
+export function extractIncidentRollbackBrief(inc: AIOpsIncident): string {
+    const report = inc.large_report || ""
+    const lines: string[] = []
+
+    const rollbackIdx = report.search(/【回滚\/恢复命令】|##\s*回滚|###\s*回滚/)
+    if (rollbackIdx >= 0) {
+        lines.push(report.slice(rollbackIdx).trim())
+    }
+
+    const quarantineMatches = Array.from(
+        new Set(
+            `${report}\n${inc.tool_steps_json || ""}`.match(
+                /\/root\/ai-sec-quarantine\/[A-Za-z0-9._-]+/g,
+            ) || [],
+        ),
+    ).filter((p) => !p.endsWith(".sha256"))
+    if (quarantineMatches.length > 0) {
+        lines.push(`隔离备份文件路径：${quarantineMatches.join("、")}`)
+    }
+
+    const steps = parseToolSteps(inc.tool_steps_json)
+    const mutatingCmds = steps
+        .filter((s) => s.tool === "exec_on_server" && s.command)
+        .filter((s) =>
+            /(ai-sec-quarantine|authorized_keys|nft\s|iptables|ufw\s|fail2ban|systemctl\s+(disable|stop|enable|start))/i.test(
+                s.command || "",
+            ),
+        )
+        .map((s) => s.command!.trim())
+    if (mutatingCmds.length > 0 && rollbackIdx < 0) {
+        lines.push(`当时执行的相关变更命令参考：\n\`\`\`bash\n${mutatingCmds.slice(-2).join("\n---\n")}\n\`\`\``)
+    }
+
+    if (lines.length === 0) {
+        lines.push(`触发事件：${inc.trigger_summary || inc.trigger_type}`)
+    }
+    return lines.join("\n\n")
 }
 
 export function toggleServerOfflineIgnore(serverId: number, ignore: boolean) {

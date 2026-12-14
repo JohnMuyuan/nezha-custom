@@ -89,6 +89,9 @@ func createFM(c *gin.Context) (*model.CreateFMResponse, error) {
 		cleanup()
 		return nil, err
 	}
+	if singleton.AIOpsShared != nil {
+		singleton.AIOpsShared.BeginPanelSession(streamId, server.ID, "面板文件管理 (FM)", c.ClientIP())
+	}
 
 	return &model.CreateFMResponse{
 		SessionID: streamId,
@@ -114,6 +117,9 @@ func fmStream(c *gin.Context) (any, error) {
 		return nil, err
 	}
 	defer rpc.NezhaHandlerSingleton.CloseStream(streamId)
+	if singleton.AIOpsShared != nil {
+		defer singleton.AIOpsShared.EndPanelSession(streamId)
+	}
 
 	wsConn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {

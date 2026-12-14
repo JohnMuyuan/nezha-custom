@@ -359,6 +359,7 @@ func (ao *AIOpsClass) handleTelegramMessage(parentCtx context.Context, endpoint,
 
 	runCtx, cancel := context.WithTimeout(parentCtx, 5*time.Minute)
 	defer cancel()
+	runCtx = withInteractiveAdminOps(runCtx, "Telegram AI 运维")
 
 	var lastEdit time.Time
 	replyText, steps, runErr := ao.runAgentReActLoop(
@@ -366,6 +367,7 @@ func (ao *AIOpsClass) handleTelegramMessage(parentCtx context.Context, endpoint,
 		baseURL,
 		apiKey,
 		modelName,
+		cfg.LargeReasoningEffort,
 		history,
 		false,
 		func(curSteps []model.AIOpsToolStep, hint string) {

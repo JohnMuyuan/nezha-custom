@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nezhahq/nezha/model"
 )
 
 type llmFunctionDef struct {
@@ -37,18 +39,20 @@ type llmChatMessage struct {
 	Role                string        `json:"role"` // system | user | assistant | tool
 	Content             any           `json:"content"`
 	ReasoningContent    string        `json:"reasoning_content,omitempty"`
-	ToolCalls           []llmToolCall `json:"tool_calls,omitempty"`
-	ToolCallID          string        `json:"tool_call_id,omitempty"`
-	FinishReason        string        `json:"-"`
-	RawHadUnclosedThink bool          `json:"-"`
+	ToolCalls                []llmToolCall `json:"tool_calls,omitempty"`
+	ToolCallID               string        `json:"tool_call_id,omitempty"`
+	FinishReason             string        `json:"-"`
+	RawHadUnclosedThink      bool          `json:"-"`
+	EffectiveReasoningEffort string        `json:"-"`
 }
 
 type llmChatRequest struct {
-	Model       string           `json:"model"`
-	Messages    []llmChatMessage `json:"messages"`
-	Tools       []llmToolDef     `json:"tools,omitempty"`
-	Temperature float64          `json:"temperature,omitempty"`
-	MaxTokens   int              `json:"max_tokens,omitempty"`
+	Model           string           `json:"model"`
+	Messages        []llmChatMessage `json:"messages"`
+	Tools           []llmToolDef     `json:"tools,omitempty"`
+	Temperature     float64          `json:"temperature,omitempty"`
+	MaxTokens       int              `json:"max_tokens,omitempty"`
+	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
 }
 
 type llmChatResponse struct {
@@ -146,6 +150,7 @@ func callOpenAICompatible(
 	messages []llmChatMessage,
 	tools []llmToolDef,
 	maxTokens int,
+	reasoningEffort string,
 ) (llmChatMessage, error) {
 	endpoint := NormalizeOpenAIChatURL(baseURL)
 	if endpoint == "" {
@@ -159,10 +164,11 @@ func callOpenAICompatible(
 	}
 
 	reqPayload := llmChatRequest{
-		Model:     strings.TrimSpace(modelName),
-		Messages:  messages,
-		Tools:     tools,
-		MaxTokens: maxTokens,
+		Model:           strings.TrimSpace(modelName),
+		Messages:        messages,
+		Tools:           tools,
+		MaxTokens:       maxTokens,
+		ReasoningEffort: model.NormalizeReasoningEffort(reasoningEffort),
 	}
 	// Reasoning models like deepseek-reasoner or o1/o3 reject non-default temperature on some providers;
 	// omit temperature when model name looks like a reasoner, otherwise set 0.2 for reliable ops output.
@@ -181,7 +187,7 @@ func callOpenAICompatible(
 	var statusCode int
 	var lastErr error
 
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 && lastErr != nil {
 			select {
 			case <-time.After(2 * time.Second):
@@ -213,17 +219,50 @@ func callOpenAICompatible(
 		}
 		statusCode = resp.StatusCode
 		respBytes = b
-		// Graceful fallback if a provider rejects large max_tokens (e.g. 16384 -> 8192 -> 4096)
-		if statusCode == 400 && reqPayload.MaxTokens > 4096 && strings.Contains(strings.ToLower(string(b)), "max_tokens") {
-			if reqPayload.MaxTokens > 8192 {
-				reqPayload.MaxTokens = 8192
-			} else {
-				reqPayload.MaxTokens = 4096
+		if statusCode == 400 {
+			lowerBody := strings.ToLower(string(b))
+			// Graceful fallback if a provider rejects large max_tokens (e.g. 16384 -> 8192 -> 4096)
+			if reqPayload.MaxTokens > 4096 && strings.Contains(lowerBody, "max_tokens") {
+				if reqPayload.MaxTokens > 8192 {
+					reqPayload.MaxTokens = 8192
+				} else {
+					reqPayload.MaxTokens = 4096
+				}
+				if nb, mErr := json.Marshal(reqPayload); mErr == nil {
+					bodyBytes = nb
+					lastErr = nil
+					continue
+				}
 			}
-			if nb, mErr := json.Marshal(reqPayload); mErr == nil {
-				bodyBytes = nb
-				lastErr = nil
-				continue
+			// Graceful fallback if a reasoning model rejects temperature
+			if reqPayload.Temperature != 0 && strings.Contains(lowerBody, "temperature") {
+				reqPayload.Temperature = 0
+				if nb, mErr := json.Marshal(reqPayload); mErr == nil {
+					bodyBytes = nb
+					lastErr = nil
+					continue
+				}
+			}
+			// Graceful fallback if upstream rejects reasoning_effort (e.g. "none" on Grok -> "minimal",
+			// "xhigh" -> "high", or unsupported model -> omit reasoning_effort). Skip moderation 400s.
+			isModeration400 := strings.Contains(lowerBody, "content_filter") ||
+				strings.Contains(lowerBody, "policy violation") ||
+				strings.Contains(lowerBody, "safety system") ||
+				strings.Contains(lowerBody, "moderation")
+			if !isModeration400 && reqPayload.ReasoningEffort != "" {
+				switch reqPayload.ReasoningEffort {
+				case "none":
+					reqPayload.ReasoningEffort = "minimal"
+				case "xhigh":
+					reqPayload.ReasoningEffort = "high"
+				default:
+					reqPayload.ReasoningEffort = ""
+				}
+				if nb, mErr := json.Marshal(reqPayload); mErr == nil {
+					bodyBytes = nb
+					lastErr = nil
+					continue
+				}
 			}
 		}
 		if statusCode == 502 || statusCode == 503 || statusCode == 504 {
@@ -267,12 +306,13 @@ func callOpenAICompatible(
 	}
 
 	return llmChatMessage{
-		Role:                "assistant",
-		Content:             contentVal,
-		ReasoningContent:    choice.ReasoningContent,
-		ToolCalls:           choice.ToolCalls,
-		FinishReason:        finishReason,
-		RawHadUnclosedThink: hadUnclosedThink,
+		Role:                     "assistant",
+		Content:                  contentVal,
+		ReasoningContent:         choice.ReasoningContent,
+		ToolCalls:                choice.ToolCalls,
+		FinishReason:             finishReason,
+		RawHadUnclosedThink:      hadUnclosedThink,
+		EffectiveReasoningEffort: reqPayload.ReasoningEffort,
 	}, nil
 }
 
@@ -331,9 +371,9 @@ func parseSmallTriageVerdict(raw string) smallModelTriageVerdict {
 func (ao *AIOpsClass) TestModelConnection(
 	ctx context.Context,
 	tier string,
-	overrideURL, overrideKey, overrideModel string,
+	overrideURL, overrideKey, overrideModel, overrideEffort string,
 	shareProvider bool,
-) (replyText string, latencyMs int64, err error) {
+) (replyText string, effectiveEffort string, latencyMs int64, err error) {
 	cfg := ao.GetConfigSnapshot()
 
 	var baseURL, apiKey, modelName string
@@ -379,6 +419,7 @@ func (ao *AIOpsClass) TestModelConnection(
 		}
 	}
 
+	requestedEffort := model.NormalizeReasoningEffort(overrideEffort)
 	start := time.Now()
 	testCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -393,14 +434,22 @@ func (ao *AIOpsClass) TestModelConnection(
 		},
 		nil,
 		64,
+		requestedEffort,
 	)
 	if callErr != nil {
-		return "", time.Since(start).Milliseconds(), callErr
+		return "", requestedEffort, time.Since(start).Milliseconds(), callErr
 	}
 	txt, _ := msg.Content.(string)
 	if strings.TrimSpace(txt) == "" {
 		txt = "OK"
 	}
-	return txt, time.Since(start).Milliseconds(), nil
+	if requestedEffort != "" && msg.EffectiveReasoningEffort != requestedEffort {
+		if msg.EffectiveReasoningEffort == "" {
+			txt += fmt.Sprintf("（注：上游模型不支持 reasoning_effort=%s，已自动省略该参数）", requestedEffort)
+		} else {
+			txt += fmt.Sprintf("（注：上游模型不支持 %s，已自动降级为 %s）", requestedEffort, msg.EffectiveReasoningEffort)
+		}
+	}
+	return txt, msg.EffectiveReasoningEffort, time.Since(start).Milliseconds(), nil
 }
 

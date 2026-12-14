@@ -253,6 +253,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	aiOpsGroup.POST("/patrol-now", adminHandler(triggerAIOpsPatrolNow))
 	aiOpsGroup.DELETE("/incidents", adminHandler(clearAIOpsIncidents))
 	aiOpsGroup.POST("/servers/:id/restore-ssh-keys", adminHandler(restoreServerSSHKeys))
+	aiOpsGroup.POST("/incidents/:id/restore-quarantined-keys", adminHandler(restoreIncidentQuarantinedSSHKeys))
 	aiOpsGroup.POST("/servers/:id/toggle-offline-ignore", adminHandler(toggleAIOpsServerOfflineIgnore))
 
 	backupGroup := auth.Group("/backup", patForbidden, restScopeMiddleware(model.ScopeAdminAll))

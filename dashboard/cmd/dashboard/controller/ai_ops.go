@@ -31,11 +31,12 @@ func updateAIOpsConfig(c *gin.Context) (model.AIOpsConfigView, error) {
 }
 
 type testAIOpsModelForm struct {
-	Tier          string `json:"tier"` // "small" | "large"
-	BaseURL       string `json:"base_url"`
-	APIKey        string `json:"api_key"`
-	Model         string `json:"model"`
-	ShareProvider bool   `json:"share_provider"`
+	Tier            string `json:"tier"` // "small" | "large"
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	ShareProvider   bool   `json:"share_provider"`
 }
 
 // POST /api/v1/ai-ops/test-model
@@ -47,20 +48,22 @@ func testAIOpsModel(c *gin.Context) (any, error) {
 	if err := c.ShouldBindJSON(&form); err != nil {
 		return nil, err
 	}
-	reply, latencyMs, err := singleton.AIOpsShared.TestModelConnection(
+	reply, effectiveEffort, latencyMs, err := singleton.AIOpsShared.TestModelConnection(
 		c.Request.Context(),
 		form.Tier,
 		form.BaseURL,
 		form.APIKey,
 		form.Model,
+		form.ReasoningEffort,
 		form.ShareProvider,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return gin.H{
-		"reply":      reply,
-		"latency_ms": latencyMs,
+		"reply":                      reply,
+		"effective_reasoning_effort": effectiveEffort,
+		"latency_ms":                 latencyMs,
 	}, nil
 }
 
@@ -124,9 +127,10 @@ func cancelAIOpsSession(c *gin.Context) (any, error) {
 }
 
 type postAIOpsChatForm struct {
-	SessionID uint64 `json:"session_id"`
-	Prompt    string `json:"prompt"`
-	Title     string `json:"title,omitempty"`
+	SessionID       uint64 `json:"session_id"`
+	Prompt          string `json:"prompt"`
+	Title           string `json:"title,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // POST /api/v1/ai-ops/chat
@@ -138,7 +142,7 @@ func postAIOpsChat(c *gin.Context) (any, error) {
 	if err := c.ShouldBindJSON(&form); err != nil {
 		return nil, err
 	}
-	sessID, msgID, err := singleton.AIOpsShared.StartWebChatTurn(form.SessionID, form.Prompt, form.Title)
+	sessID, msgID, err := singleton.AIOpsShared.StartWebChatTurn(form.SessionID, form.Prompt, form.Title, form.ReasoningEffort)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +193,22 @@ func restoreServerSSHKeys(c *gin.Context) (any, error) {
 		return nil, errors.New("无效的服务器 ID")
 	}
 	msg, err := singleton.AIOpsShared.RestorePreviousSSHKeys(c.Request.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	return gin.H{"restored": true, "message": msg}, nil
+}
+
+// POST /api/v1/ai-ops/incidents/:id/restore-quarantined-keys
+func restoreIncidentQuarantinedSSHKeys(c *gin.Context) (any, error) {
+	if singleton.AIOpsShared == nil {
+		return nil, errors.New("AI Ops 服务尚未初始化")
+	}
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		return nil, errors.New("无效的事件 ID")
+	}
+	msg, err := singleton.AIOpsShared.RestoreQuarantinedSSHKeys(c.Request.Context(), id)
 	if err != nil {
 		return nil, err
 	}

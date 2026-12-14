@@ -1,4 +1,10 @@
-import { LLM_PROVIDER_PRESETS, parseToolSteps, postAIOpsChat } from "@/api/ai-ops"
+import {
+    LLM_PROVIDER_PRESETS,
+    extractIncidentRollbackBrief,
+    hasQuarantinedSSHKeysAction,
+    parseToolSteps,
+    postAIOpsChat,
+} from "@/api/ai-ops"
 import AIOpsPage, { SimpleMarkdown } from "@/routes/ai-ops"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter, Route, Routes } from "react-router-dom"
@@ -34,11 +40,13 @@ vi.mock("swr", () => ({
                     small_api_key_masked: "sk-1••••••••9999",
                     has_small_key: true,
                     small_model: "deepseek-chat",
+                    small_reasoning_effort: "low",
                     share_provider: true,
                     large_base_url: "",
                     large_api_key_masked: "",
                     has_large_key: false,
                     large_model: "deepseek-reasoner",
+                    large_reasoning_effort: "low",
                     patrol_interval_min: 3,
                     cpu_threshold: 88,
                     mem_threshold: 90,
@@ -193,5 +201,59 @@ describe("AIOpsPage & helpers", () => {
                 }),
             )
         })
+    })
+
+    it("sends reasoning_effort override from chat composer when explicitly selected", async () => {
+        authState.profile = { id: 1, username: "admin", role: 0 }
+        window.HTMLElement.prototype.scrollIntoView = vi.fn()
+
+        render(
+            <MemoryRouter initialEntries={["/dashboard/ai-ops"]}>
+                <AIOpsPage />
+            </MemoryRouter>,
+        )
+
+        const effortSelect = screen.getByLabelText("本轮思考强度") as HTMLSelectElement
+        fireEvent.change(effortSelect, { target: { value: "minimal" } })
+
+        const textarea = screen.getByLabelText("输入运维指令") as HTMLTextAreaElement
+        fireEvent.change(textarea, { target: { value: "快速检查干杯云 SSH 状态" } })
+        fireEvent.keyDown(textarea, { key: "Enter", keyCode: 13 })
+
+        await waitFor(() => {
+            expect(postAIOpsChat).toHaveBeenCalledWith({
+                session_id: 0,
+                prompt: "快速检查干杯云 SSH 状态",
+                reasoning_effort: "minimal",
+            })
+        })
+    })
+
+    it("detects quarantined SSH key incidents and extracts factual rollback brief without alarmist risk text", () => {
+        const inc = {
+            id: 301,
+            created_at: "2026-12-14T13:44:56Z",
+            updated_at: "2026-12-14T13:45:46Z",
+            server_id: 2,
+            server_name: "AT&T家宽4号线",
+            trigger_type: "security_tamper",
+            trigger_summary: "🚨 敏感系统文件被篡改变动：/root/.ssh/authorized_keys",
+            status: "healed" as const,
+            severity: "high" as const,
+            small_verdict: "已自动防御止损",
+            large_report: [
+                "## 【核查结论与风险评估】",
+                "结论：非预期变更，已处置。",
+                "## 【回滚/恢复命令】",
+                "```bash",
+                "cp -a /root/ai-sec-quarantine/authorized_keys.20261214_054537 /root/.ssh/authorized_keys",
+                "```",
+            ].join("\n"),
+            tool_steps_json: "[]",
+        }
+        expect(hasQuarantinedSSHKeysAction(inc)).toBe(true)
+        const brief = extractIncidentRollbackBrief(inc)
+        expect(brief).toContain("/root/ai-sec-quarantine/authorized_keys.20261214_054537")
+        expect(brief).not.toContain("非预期变更，已处置")
     })
 })

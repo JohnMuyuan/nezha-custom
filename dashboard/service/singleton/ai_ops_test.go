@@ -1,7 +1,11 @@
 package singleton
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -412,5 +416,168 @@ func TestOfflineIgnoreListAndToggle(t *testing.T) {
 	view3, err := ao.ToggleServerOfflineIgnore(37, false)
 	if err != nil || view3.OfflineIgnoreServerIDs != "12" {
 		t.Fatalf("expected 12 after removing 37, got %q err=%v", view3.OfflineIgnoreServerIDs, err)
+	}
+}
+
+func TestReasoningEffortNormalizationAndFallback(t *testing.T) {
+	if got := model.NormalizeReasoningEffort(" LOW "); got != "low" {
+		t.Fatalf("expected low, got %q", got)
+	}
+	if got := model.NormalizeReasoningEffort("minimal"); got != "minimal" {
+		t.Fatalf("expected minimal, got %q", got)
+	}
+	if got := model.NormalizeReasoningEffort("xhigh"); got != "xhigh" {
+		t.Fatalf("expected xhigh, got %q", got)
+	}
+	if got := model.NormalizeReasoningEffort("invalid_level"); got != "" {
+		t.Fatalf("expected empty for invalid effort, got %q", got)
+	}
+
+	// Simulate an upstream gateway (like Grok) that rejects reasoning_effort="none" with HTTP 400
+	// and accepts "minimal" on retry.
+	var seenEfforts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenEfforts = append(seenEfforts, body.ReasoningEffort)
+		if body.ReasoningEffort == "none" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Upstream error: 400","type":"invalid_request_error"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"连接成功"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	msg, err := callOpenAICompatible(
+		context.Background(),
+		srv.URL,
+		"sk-test",
+		"grok-4.7",
+		[]llmChatMessage{{Role: "user", Content: "ping"}},
+		nil,
+		64,
+		"none",
+	)
+	if err != nil {
+		t.Fatalf("expected graceful fallback from none -> minimal, got err: %v", err)
+	}
+	if msg.EffectiveReasoningEffort != "minimal" {
+		t.Fatalf("expected effective effort minimal, got %q", msg.EffectiveReasoningEffort)
+	}
+	if len(seenEfforts) != 2 || seenEfforts[0] != "none" || seenEfforts[1] != "minimal" {
+		t.Fatalf("unexpected retry effort sequence: %v", seenEfforts)
+	}
+
+	// Simulate a non-reasoning model that rejects reasoning_effort="low" completely -> retries without it.
+	var seen2 []string
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		eff, _ := body["reasoning_effort"].(string)
+		seen2 = append(seen2, eff)
+		if eff != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv2.Close()
+
+	msg2, err2 := callOpenAICompatible(
+		context.Background(),
+		srv2.URL,
+		"sk-test",
+		"gpt-4o-mini",
+		[]llmChatMessage{{Role: "user", Content: "ping"}},
+		nil,
+		64,
+		"low",
+	)
+	if err2 != nil {
+		t.Fatalf("expected fallback stripping reasoning_effort to succeed, got: %v", err2)
+	}
+	if msg2.EffectiveReasoningEffort != "" || len(seen2) != 2 || seen2[0] != "low" || seen2[1] != "" {
+		t.Fatalf("unexpected fallback sequence: eff=%q seen=%v", msg2.EffectiveReasoningEffort, seen2)
+	}
+}
+
+func TestPanelAdminActivityAndTrustedSSHKeyHandling(t *testing.T) {
+	ao := &AIOpsClass{
+		securityStates:     make(map[uint64]*serverSecurityState),
+		securityCooldown:   make(map[string]time.Time),
+		panelActivity:      make(map[uint64][]panelAdminActivity),
+		activePanelStreams: make(map[string]activePanelStream),
+	}
+
+	// 1. Panel terminal session + MCP/cron activity tracking
+	ao.BeginPanelSession("stream-1", 2, "Web终端 (WebSSH)", "36.249.57.1")
+	active, summary := ao.GetRecentPanelAdminActivities(2, 20*time.Minute, time.Now())
+	if !active || !strings.Contains(summary, "Web终端") {
+		t.Fatalf("expected active WebSSH session to be reported, got active=%v summary=%q", active, summary)
+	}
+	ao.EndPanelSession("stream-1")
+	recent, summaryAfter := ao.GetRecentPanelAdminActivities(2, 20*time.Minute, time.Now())
+	if !recent || !strings.Contains(summaryAfter, "结束会话") {
+		t.Fatalf("expected recently closed WebSSH session to remain trusted in window, got recent=%v summary=%q", recent, summaryAfter)
+	}
+	// Other server must NOT be marked active
+	otherActive, _ := ao.GetRecentPanelAdminActivities(99, 20*time.Minute, time.Now())
+	if otherActive {
+		t.Fatal("did not expect server 99 to inherit server 2 panel activity")
+	}
+
+	// 2. Trusted SSH login + authorized_keys-only change populates trustedSSHOrigin & authorizedKeysOnly
+	srv := &model.Server{Common: model.Common{ID: 25}, Name: "LAX.AN4.EB.CORONA"}
+	cfg := model.AIOpsConfig{
+		SecurityEnabled: true,
+		TrustedSSHIPS:   "36.249.57.0/24",
+	}
+	baseProbe := parseSecurityProbeOutput(`===WHO===
+===AUTH_ACCEPTED===
+===HASHES===
+1111111111111111111111111111111111111111111111111111111111111111  /root/.ssh/authorized_keys
+2222222222222222222222222222222222222222222222222222222222222222  /etc/passwd
+===HASHES_END===
+===BRUTE_10M===
+0`)
+	_ = ao.diffServerSecurityFingerprint(srv, baseProbe, cfg, time.Now())
+
+	trustedKeyEdit := parseSecurityProbeOutput(`===WHO===
+===AUTH_ACCEPTED===
+Dec 14 13:42:56 host sshd[10]: Accepted publickey for root from 36.249.57.1 port 12338 ssh2
+===HASHES===
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  /root/.ssh/authorized_keys
+2222222222222222222222222222222222222222222222222222222222222222  /etc/passwd
+===HASHES_END===
+===BRUTE_10M===
+0`)
+	alerts := ao.diffServerSecurityFingerprint(srv, trustedKeyEdit, cfg, time.Now())
+	if len(alerts) != 1 || !alerts[0].authorizedKeysOnly || alerts[0].hasUntrustedSSH || !strings.Contains(alerts[0].trustedSSHOrigin, "36.249.57.1") {
+		t.Fatalf("expected authorizedKeysOnly + trustedSSHOrigin from 36.249.57.1, got: %+v", alerts)
+	}
+
+	// 3. Quarantine backup path extractor ignores .sha256 and extracts exact backup path
+	sampleReport := "cp -a /root/ai-sec-quarantine/authorized_keys.20261214_054537.sha256 /tmp && cp -a /root/ai-sec-quarantine/authorized_keys.20261214_054537 /root/.ssh/authorized_keys"
+	if got := extractQuarantinedSSHKeyPath(sampleReport); got != "/root/ai-sec-quarantine/authorized_keys.20261214_054537" {
+		t.Fatalf("unexpected extracted quarantine path: %q", got)
+	}
+	if got := extractQuarantinedSSHKeyPath("/root/ai-sec-quarantine/authorized_keys..evil"); got != "" {
+		t.Fatalf("expected traversal path to be rejected, got: %q", got)
+	}
+
+	// 4. Verify prompts enforce SSH key anti-mis-kill, no scope creep, and owner rollback obedience
+	secPrompt := buildSecurityResponseSystemPrompt(true, "36.249.57.0/24")
+	if !strings.Contains(secPrompt, "严禁仅因") || !strings.Contains(secPrompt, "禁止越权捎带修改") {
+		t.Fatal("security prompt missing anti-mis-kill or no-scope-creep rules")
+	}
+	opsPrompt := buildOpsSystemPrompt(false)
+	if !strings.Contains(opsPrompt, "管理员主权与误伤回滚准则") || !strings.Contains(opsPrompt, "ai-sec-quarantine") {
+		t.Fatal("interactive ops prompt missing owner sovereignty rollback rule")
 	}
 }

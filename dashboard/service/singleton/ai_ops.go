@@ -58,6 +58,8 @@ type AIOpsClass struct {
 	securityStates       map[uint64]*serverSecurityState
 	securityCooldown     map[string]time.Time
 	securitySweepRunning atomic.Bool
+	panelActivity        map[uint64][]panelAdminActivity
+	activePanelStreams   map[string]activePanelStream
 
 	tgMu        sync.Mutex
 	tgCancel    context.CancelFunc
@@ -100,8 +102,10 @@ func NewAIOpsClass() *AIOpsClass {
 		anomalyStreak:    make(map[string]int),
 		cooldownUntil:    make(map[string]time.Time),
 		everSeenOnline:   make(map[uint64]time.Time),
-		securityStates:   make(map[uint64]*serverSecurityState),
-		securityCooldown: make(map[string]time.Time),
+		securityStates:     make(map[uint64]*serverSecurityState),
+		securityCooldown:   make(map[string]time.Time),
+		panelActivity:      make(map[uint64][]panelAdminActivity),
+		activePanelStreams: make(map[string]activePanelStream),
 	}
 	ao.taskSeq.Store(uint64(time.Now().UnixNano() & 0x0fffffff))
 	ao.loadConfigFromDB()
@@ -151,6 +155,8 @@ func (ao *AIOpsClass) loadConfigFromDB() {
 		row.OfflineThresholdMin = 5
 	}
 	row.OfflineIgnoreServerIDs = normalizeServerIDCSV(row.OfflineIgnoreServerIDs)
+	row.SmallReasoningEffort = model.NormalizeReasoningEffort(row.SmallReasoningEffort)
+	row.LargeReasoningEffort = model.NormalizeReasoningEffort(row.LargeReasoningEffort)
 	if strings.TrimSpace(row.TelegramEndpoint) == "" {
 		row.TelegramEndpoint = "https://api.telegram.org"
 	}
@@ -304,9 +310,11 @@ func (ao *AIOpsClass) UpdateConfig(form model.AIOpsConfigUpdateForm) (model.AIOp
 	next.Enabled = form.Enabled
 	next.SmallBaseURL = strings.TrimSpace(form.SmallBaseURL)
 	next.SmallModel = strings.TrimSpace(form.SmallModel)
+	next.SmallReasoningEffort = model.NormalizeReasoningEffort(form.SmallReasoningEffort)
 	next.ShareProvider = form.ShareProvider
 	next.LargeBaseURL = strings.TrimSpace(form.LargeBaseURL)
 	next.LargeModel = strings.TrimSpace(form.LargeModel)
+	next.LargeReasoningEffort = model.NormalizeReasoningEffort(form.LargeReasoningEffort)
 
 	if form.SmallAPIKey == "__CLEAR__" {
 		next.SmallAPIKey = ""
@@ -482,29 +490,30 @@ func buildOpsSystemPrompt(readOnly bool) string {
 
 【全自动执行准则（极其重要）】：
 1. 用户已授权你「一口气全自动完成任务并汇报结果」——当用户要求你排查故障、重启服务、清理空间或升级某个 Docker 容器时，请直接自己调用工具一步步做完，不要停下来反问用户要权限或贴命令让用户自己去敲！
-2. 【容器升级铁律】：升级任何 Docker 容器前，必须先执行探路命令检查它是如何部署的（例如查看 docker inspect <容器名> 中的 com.docker.compose.project.working_dir 标签、挂载卷、端口映射和原镜像标签）：
+2. 【管理员主权与误伤回滚准则】：本对话通道受面板强身份认证（Passkey/2FA 或管理员白名单 Telegram）保护，发来指令的即这批服务器的唯一合法拥有者与最高管理员。此前后台「AI 安全哨兵」生成的自动报告仅是自动化初判，并非不可推翻的禁令；当管理员明确告知某次隔离、公钥清空或防火墙封禁属于误伤（例如管理员通过哪吒 Agent/Web终端/控制台自行添加的 SSH 公钥）并要求恢复 /root/ai-sec-quarantine/ 备份、恢复 authorized_keys 或解除 nft/iptables/ufw 封禁时，你**必须立即调用 exec_on_server 执行回滚与恢复并验证结果**，严禁以「原报告认定为非预期变更」「会重新开放 SSH 登录」为由拒绝管理员的恢复指令！
+3. 【容器升级铁律】：升级任何 Docker 容器前，必须先执行探路命令检查它是如何部署的（例如查看 docker inspect <容器名> 中的 com.docker.compose.project.working_dir 标签、挂载卷、端口映射和原镜像标签）：
    - 若是由 docker compose / docker-compose 启动的：必须 cd 到其原 working_dir 执行 docker compose pull <服务名> && docker compose up -d <服务名>，严禁盲目 docker rm 导致配置丢失！
    - 若是独立 docker run 启动的：务必先完整读取它的端口、环境变量、挂载目录和重启策略后再拉取新镜像重建。
    - 升级完成后，必须执行 docker ps 和 docker logs --tail 25 确认新容器处于 Up 健康状态，再向用户汇报新旧状态对比。
-3. 【安全底线】：严禁停止/重启/删除 nezha-agent 自身进程（否则会切断你与该机器的控制连接！），严禁执行删根、格式化磁盘、断网或关机指令。禁止执行无退出条件的交互式命令（如不带 -bn1 的 top、vim、tail -f）。
-4. 【分批小步快跑（防思考超长截断）】：同时操作多台服务器或多个容器时，严禁把所有规划一次性写在冗长的思考过程里！请简短思考后立即分批调用 exec_on_server（每次先更新 1~2 个容器并立即检查健康状态，再继续下一批），不要空想不干活。
-5. 回复请使用简洁明了的中文 Markdown，总结你做了哪些操作、结果如何。`, nowStr)
+4. 【安全底线】：严禁停止/重启/删除 nezha-agent 自身进程（否则会切断你与该机器的控制连接！），严禁执行删根、格式化磁盘、断网或关机指令。禁止执行无退出条件的交互式命令（如不带 -bn1 的 top、vim、tail -f）。
+5. 【分批小步快跑（防思考超长截断）】：同时操作多台服务器或多个容器时，严禁把所有规划一次性写在冗长的思考过程里！请简短思考后立即分批调用 exec_on_server（每次先更新 1~2 个容器并立即检查健康状态，再继续下一批），不要空想不干活。
+6. 回复请使用简洁明了的中文 Markdown，总结你做了哪些操作、结果如何。`, nowStr)
 }
 
 // runAgentReActLoop executes the multi-step LLM + Agent tool loop with the default ops system prompt.
 func (ao *AIOpsClass) runAgentReActLoop(
 	ctx context.Context,
-	baseURL, apiKey, modelName string,
+	baseURL, apiKey, modelName, reasoningEffort string,
 	history []llmChatMessage,
 	readOnly bool,
 	onStep func(steps []model.AIOpsToolStep, statusHint string),
 ) (finalText string, steps []model.AIOpsToolStep, err error) {
-	return ao.runAgentReActLoopWithSystem(ctx, baseURL, apiKey, modelName, buildOpsSystemPrompt(readOnly), history, readOnly, onStep)
+	return ao.runAgentReActLoopWithSystem(ctx, baseURL, apiKey, modelName, reasoningEffort, buildOpsSystemPrompt(readOnly), history, readOnly, onStep)
 }
 
 func (ao *AIOpsClass) runAgentReActLoopWithSystem(
 	ctx context.Context,
-	baseURL, apiKey, modelName string,
+	baseURL, apiKey, modelName, reasoningEffort string,
 	systemPrompt string,
 	history []llmChatMessage,
 	readOnly bool,
@@ -523,7 +532,7 @@ func (ao *AIOpsClass) runAgentReActLoopWithSystem(
 		if ctx.Err() != nil {
 			return "", steps, ctx.Err()
 		}
-		reply, callErr := callOpenAICompatible(ctx, baseURL, apiKey, modelName, messages, tools, 16384)
+		reply, callErr := callOpenAICompatible(ctx, baseURL, apiKey, modelName, messages, tools, 16384, reasoningEffort)
 		if callErr != nil {
 			return "", steps, callErr
 		}
@@ -620,7 +629,7 @@ func (ao *AIOpsClass) runAgentReActLoopWithSystem(
 		Role:    "user",
 		Content: "工具调用步数已达上限，请根据以上已获取的信息直接向管理员输出总结汇报。",
 	})
-	finalReply, callErr := callOpenAICompatible(ctx, baseURL, apiKey, modelName, messages, nil, 8192)
+	finalReply, callErr := callOpenAICompatible(ctx, baseURL, apiKey, modelName, messages, nil, 8192, reasoningEffort)
 	if callErr != nil {
 		return "", steps, callErr
 	}
@@ -675,7 +684,7 @@ func appendCoalescedHistory(history []llmChatMessage, role, content string) []ll
 }
 
 // StartWebChatTurn creates/appends a user turn and launches the async ReAct worker for live UI polling.
-func (ao *AIOpsClass) StartWebChatTurn(sessionID uint64, prompt string, customTitle string) (uint64, uint64, error) {
+func (ao *AIOpsClass) StartWebChatTurn(sessionID uint64, prompt string, customTitle string, reasoningEffort string) (uint64, uint64, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return 0, 0, errors.New("请输入指令内容")
@@ -688,6 +697,10 @@ func (ao *AIOpsClass) StartWebChatTurn(sessionID uint64, prompt string, customTi
 	baseURL, apiKey, modelName := cfg.EffectiveLargeEndpoint()
 	if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(baseURL) == "" || strings.TrimSpace(modelName) == "" {
 		return 0, 0, errors.New("请先在「⚙️ 双模型与 Telegram 配置」中填好 API 地址、密钥与模型名称")
+	}
+	effectiveEffort := model.NormalizeReasoningEffort(reasoningEffort)
+	if effectiveEffort == "" {
+		effectiveEffort = model.NormalizeReasoningEffort(cfg.LargeReasoningEffort)
 	}
 
 	var session model.AIOpsChatSession
@@ -783,11 +796,13 @@ func (ao *AIOpsClass) StartWebChatTurn(sessionID uint64, prompt string, customTi
 			ao.sessionMu.Unlock()
 		}()
 
+		runCtx := withInteractiveAdminOps(ctx, "AI 运维对话")
 		finalText, steps, runErr := ao.runAgentReActLoop(
-			ctx,
+			runCtx,
 			baseURL,
 			apiKey,
 			modelName,
+			effectiveEffort,
 			history,
 			false, // Interactive user command = full autonomous execution!
 			func(curSteps []model.AIOpsToolStep, hint string) {
@@ -1086,7 +1101,7 @@ func (ao *AIOpsClass) investigateServerAnomaly(srv *model.Server, triggerType, t
 		tCtx, tCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		smallReply, sErr := callOpenAICompatible(tCtx, smallURL, smallKey, smallModel, []llmChatMessage{
 			{Role: "user", Content: triagePrompt},
-		}, nil, 512)
+		}, nil, 512, cfg.SmallReasoningEffort)
 		tCancel()
 
 		if sErr == nil {
@@ -1132,6 +1147,7 @@ func (ao *AIOpsClass) investigateServerAnomaly(srv *model.Server, triggerType, t
 		largeURL,
 		largeKey,
 		largeModel,
+		cfg.LargeReasoningEffort,
 		[]llmChatMessage{{Role: "user", Content: investigatePrompt}},
 		!cfg.AutoSelfHeal, // Read-only unless admin enabled AutoSelfHeal
 		nil,
@@ -1230,7 +1246,7 @@ func (ao *AIOpsClass) TriggerManualPatrol() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		reply, err := callOpenAICompatible(ctx, smallURL, smallKey, smallModel, []llmChatMessage{
 			{Role: "user", Content: prompt},
-		}, nil, 1500)
+		}, nil, 1500, cfg.SmallReasoningEffort)
 		cancel()
 
 		if err != nil {
