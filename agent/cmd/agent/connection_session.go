@@ -47,8 +47,30 @@ func (r *streamTaskRegistry) closeRegistration() {
 	r.mu.Unlock()
 }
 
+func waitGroupContext(wg *sync.WaitGroup, ctx context.Context) bool {
+	if ctx == nil || ctx.Done() == nil {
+		wg.Wait()
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (r *streamTaskRegistry) wait() {
 	r.waitGroup.Wait()
+}
+
+func (r *streamTaskRegistry) waitContext(ctx context.Context) bool {
+	return waitGroupContext(&r.waitGroup, ctx)
 }
 
 func (r *streamTaskRegistry) activeCount() int {
@@ -140,7 +162,9 @@ func (s *connectionSession) stopAndWait(graceContext context.Context, cause erro
 	}
 	s.longLivedStreamTasks.closeRegistration()
 	s.cancelLongLivedTasks(cause)
-	s.longLivedStreamTasks.wait()
+	if !s.longLivedStreamTasks.waitContext(graceContext) {
+		printf("long-lived stream tasks forced shutdown after timeout: active=%d", s.longLivedStreamTasks.activeCount())
+	}
 	if s.reportState != nil {
 		result := s.reportState.shutdown(graceContext, cause)
 		terminalErr, terminalForced := s.reportState.waitForTerminal(graceContext)
@@ -164,7 +188,9 @@ func (s *connectionSession) stopAndWait(graceContext context.Context, cause erro
 		}
 	}
 	s.cancelStream(cause)
-	s.waitForDaemons()
+	if !waitGroupContext(&s.daemons, graceContext) {
+		printf("connection session daemons forced shutdown after timeout")
+	}
 }
 
 func reconnectAfterSessionExit(session *connectionSession, shutdown sessionShutdown, reconnect func()) {

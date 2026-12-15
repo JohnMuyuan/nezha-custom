@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	pb "github.com/nezhahq/agent/proto"
 )
@@ -124,5 +125,28 @@ func TestSessionCancelsLongLivedTasksBeforeStreamCancellation(t *testing.T) {
 	}
 	if !errors.Is(context.Cause(session.streamContext), stopCause) {
 		t.Fatalf("stream cause = %v, want %v", context.Cause(session.streamContext), stopCause)
+	}
+}
+
+func TestConnectionSession_StopAndWaitDoesNotHangOnStuckLongLivedTask(t *testing.T) {
+	session := newConnectionSession(context.Background())
+	release := make(chan struct{})
+	defer close(release)
+	session.startLongLivedStreamTask(func(context.Context) {
+		<-release
+	})
+	grace, cancelGrace := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancelGrace()
+	reconnected := make(chan struct{})
+	go func() {
+		reconnectAfterSessionExit(session, sessionShutdown{
+			graceContext: grace,
+			cause:        errors.New("disconnect"),
+		}, func() { close(reconnected) })
+	}()
+	select {
+	case <-reconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnect blocked indefinitely on stuck long-lived task")
 	}
 }

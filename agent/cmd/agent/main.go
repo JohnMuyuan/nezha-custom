@@ -232,7 +232,7 @@ func main() {
 func run() {
 	startupConfig := startupConfigViewFrom(loadRuntimeConfig())
 	// 定时检查更新
-	if _, err := semver.Parse(version); err == nil && !startupConfig.disableAutoUpdate {
+	if _, err := semver.Parse(version); err == nil && !strings.Contains(version, "-custom.") && !startupConfig.disableAutoUpdate {
 		if doSelfUpdate(updateConfigTupleFrom(loadRuntimeConfig()), true) {
 			os.Exit(1)
 		}

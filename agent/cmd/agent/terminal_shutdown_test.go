@@ -188,3 +188,22 @@ func TestTerminalShutdown_RemoteEOFUnblocksProducerSendBeforeCloseSend(t *testin
 		t.Fatalf("remote EOF blocked Send: max=%d close=%d recv=%d pty_close=%d", maxInFlight, closeCount, recvCount, tty.closes())
 	}
 }
+
+func TestTerminalShutdown_DoesNotHangOnWedgedProducer(t *testing.T) {
+	releaseRead := make(chan struct{})
+	defer close(releaseRead)
+	tty := newTerminalTestPTY()
+	tty.readRelease = releaseRead
+	stream := &terminalTestStream{recvHook: func() (*pb.IOStreamData, error) { return nil, io.EOF }}
+	done := runTerminalHandlerForTest(t, terminalTestRun{
+		parent:            context.Background(),
+		stream:            stream,
+		tty:               tty,
+		keepaliveInterval: time.Hour,
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("terminal shutdown hung on wedged PTY producer")
+	}
+}

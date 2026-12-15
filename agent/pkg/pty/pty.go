@@ -3,11 +3,13 @@
 package pty
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 
 	opty "github.com/creack/pty"
 )
@@ -103,15 +105,37 @@ func resolveGroupKillPgid(pid int) int {
 	return pgid
 }
 
+const ptyChildWaitTimeout = 2 * time.Second
+
 func (pty *Pty) killChildProcess(c *exec.Cmd) error {
+	if c == nil || c.Process == nil {
+		return nil
+	}
 	if pgid := resolveGroupKillPgid(c.Process.Pid); pgid > 0 {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	} else {
 		_ = c.Process.Kill()
 	}
-	return c.Wait()
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	timer := time.NewTimer(ptyChildWaitTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return context.DeadlineExceeded
+	}
 }
 
 func (pty *Pty) Close() error {
-	return errors.Join(pty.tty.Close(), pty.killChildProcess(pty.cmd))
+	// Kill the shell process group before closing tty so the slave side closes
+	// promptly and releases any blocked Read on /dev/ptmx.
+	killErr := pty.killChildProcess(pty.cmd)
+	var ttyErr error
+	if pty.tty != nil {
+		_ = pty.tty.SetReadDeadline(time.Now())
+		ttyErr = pty.tty.Close()
+	}
+	return errors.Join(ttyErr, killErr)
 }

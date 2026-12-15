@@ -230,9 +230,9 @@ func (s *terminalSession) shutdown(
 	}
 	ptyErr := s.tty.Close()
 	// IPty.Close owns process cleanup and must release an in-flight Read. Joining
-	// here keeps the producer from retaining the stream after CloseSend.
+	// with a deadline keeps a wedged reader/receiver from blocking reconnect forever.
 	if !producerJoined {
-		<-s.producerDone
+		waitForTerminalDone(s.producerDone, s.shutdownTimeout)
 	}
 	closeErr := s.owner.closeSendOnce()
 	if !forced {
@@ -247,7 +247,20 @@ func (s *terminalSession) shutdown(
 		Forced: forced,
 	}
 	if !receiverJoined {
-		<-s.receiverDone
+		waitForTerminalDone(s.receiverDone, s.shutdownTimeout)
 	}
 	return ptyErr, result
+}
+
+func waitForTerminalDone(done <-chan error, timeout time.Duration) {
+	if timeout <= 0 {
+		<-done
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
