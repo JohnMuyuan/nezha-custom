@@ -2,6 +2,8 @@ package rpc
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/pkg/grpcx"
 	"github.com/nezhahq/nezha/pkg/tsdb"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/nezhahq/nezha/service/singleton"
@@ -203,4 +206,37 @@ func TestReportSystemState_CurrentCleanupClearsOnlineVisibility(t *testing.T) {
 	// Then
 	require.True(t, cleared)
 	require.True(t, server.LastActive.IsZero())
+}
+
+func TestReportSystemState_IdleWatchdogClosesSilentStream(t *testing.T) {
+	oldTimeout := stateStreamIdleTimeout
+	stateStreamIdleTimeout = 60 * time.Millisecond
+	t.Cleanup(func() { stateStreamIdleTimeout = oldTimeout })
+
+	reporter := requestTaskSecurityServer(11, 200, "dddddddd-dddd-dddd-dddd-dddddddddddd")
+	setupRequestTaskSecurityFixture(t, []*model.Server{reporter}, nil, map[uint64]model.UserInfo{200: {Role: model.RoleMember}}, map[string]uint64{"reporter-secret": 200})
+
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+
+	var streamCtx context.Context
+	var reportErr error
+	req := httptest.NewRequest(http.MethodPost, "/proto.NezhaService/ReportSystemState", nil)
+	grpcx.ServeAbortable(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		streamCtx = metadata.NewIncomingContext(r.Context(), metadata.Pairs("client_secret", "reporter-secret", "client_uuid", reporter.UUID))
+		stream := &stateGenerationHandlerStream{
+			ctx:      streamCtx,
+			states:   make(chan *pb.State, 1),
+			receipts: make(chan *pb.Receipt, 1),
+			stop:     stop,
+		}
+		stream.states <- &pb.State{Uptime: 55}
+		reportErr = NewNezhaHandler().ReportSystemState(stream)
+	}), httptest.NewRecorder(), req)
+
+	require.ErrorIs(t, reportErr, ErrStateStreamIdle)
+	require.ErrorIs(t, streamCtx.Err(), context.Canceled, "idle watchdog should abort the stream context")
+	current, ok := singleton.ServerShared.Get(reporter.ID)
+	require.True(t, ok)
+	require.True(t, current.RuntimeSnapshot().LastActive.IsZero(), "idle watchdog should clear server LastActive")
 }

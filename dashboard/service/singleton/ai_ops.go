@@ -894,7 +894,7 @@ func (ao *AIOpsClass) RunSentinelTick() {
 				continue
 			}
 			snap := srv.RuntimeSnapshot()
-			if srv.GetTaskStream() != nil && !snap.LastActive.IsZero() && now.Sub(snap.LastActive) < 90*time.Second {
+			if isServerReportingOnline(snap.LastActive, now) {
 				ao.everSeenOnline[srv.ID] = now
 			}
 		}

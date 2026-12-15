@@ -281,3 +281,73 @@ func TestDashboardHTTP2RefusesOversizedFrameHeader(t *testing.T) {
 		})
 	}
 }
+
+func TestDashboardHTTP2ClosesSilentPeerOnPingTimeout(t *testing.T) {
+	handlerCancelled := make(chan error, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("expected HTTP/2, got %s", r.Proto)
+		}
+		require.NoError(t, http.NewResponseController(w).Flush())
+		<-r.Context().Done()
+		handlerCancelled <- r.Context().Err()
+	})
+	server := httptest.NewUnstartedServer(handler)
+	server.Config = newDashboardHTTPServer(handler)
+	require.Positive(t, server.Config.HTTP2.SendPingTimeout)
+	require.Positive(t, server.Config.HTTP2.PingTimeout)
+	server.Config.HTTP2.SendPingTimeout = 100 * time.Millisecond
+	server.Config.HTTP2.PingTimeout = 100 * time.Millisecond
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetHTTP1(true)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	defer server.Close()
+
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+
+	_, err = io.WriteString(conn, http2.ClientPreface)
+	require.NoError(t, err)
+	framer := http2.NewFramer(conn, conn)
+	require.NoError(t, framer.WriteSettings())
+
+	var request bytes.Buffer
+	encoder := hpack.NewEncoder(&request)
+	for _, field := range []hpack.HeaderField{
+		{Name: ":method", Value: http.MethodPost}, {Name: ":scheme", Value: "http"},
+		{Name: ":path", Value: "/"}, {Name: ":authority", Value: "dashboard"},
+	} {
+		require.NoError(t, encoder.WriteField(field))
+	}
+	require.NoError(t, framer.WriteHeaders(http2.HeadersFrameParam{
+		StreamID: 1, BlockFragment: request.Bytes(), EndStream: false, EndHeaders: true,
+	}))
+
+	sawPing := false
+	for {
+		frame, readErr := framer.ReadFrame()
+		if readErr != nil {
+			break
+		}
+		switch f := frame.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				require.NoError(t, framer.WriteSettingsAck())
+			}
+		case *http2.PingFrame:
+			if !f.IsAck() {
+				sawPing = true
+			}
+		}
+	}
+	require.True(t, sawPing, "server did not send an HTTP/2 PING health check")
+	select {
+	case err := <-handlerCancelled:
+		require.Error(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler context was not cancelled after HTTP/2 ping timeout")
+	}
+}

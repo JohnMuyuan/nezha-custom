@@ -52,7 +52,7 @@ func openDashboardListener(network, address string, kind dashboardListenerKind) 
 	}
 	descriptor := os.Getenv(environmentVariable)
 	if descriptor == "" {
-		return net.Listen(network, address)
+		return dashboardListen(network, address)
 	}
 
 	fileDescriptor, err := strconv.Atoi(descriptor)

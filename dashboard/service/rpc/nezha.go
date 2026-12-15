@@ -12,6 +12,7 @@ import (
 	"github.com/nezhahq/nezha/pkg/tsdb"
 
 	"github.com/nezhahq/nezha/model"
+	"github.com/nezhahq/nezha/pkg/grpcx"
 	pb "github.com/nezhahq/nezha/proto"
 	"github.com/nezhahq/nezha/service/singleton"
 )
@@ -33,6 +34,16 @@ const maxConfigReportBytes = 64 * 1024
 // ErrConfigReportTooLarge is handed to the waiting config reader in place of
 // a report, or a failure reason, longer than maxConfigReportBytes.
 var ErrConfigReportTooLarge = errors.New("agent config report too large")
+
+// stateStreamIdleTimeout bounds how long ReportSystemState waits without a
+// state frame before tearing down the stream. Agents enforce report_delay in
+// 1..4s, so 75s tolerates brief jitter while clearing stalled streams even if
+// transport-level keepalives remain alive.
+var stateStreamIdleTimeout = 75 * time.Second
+
+// ErrStateStreamIdle is returned when ReportSystemState receives no state frame
+// for longer than stateStreamIdleTimeout.
+var ErrStateStreamIdle = errors.New("state stream idle timeout")
 
 type NezhaHandler struct {
 	Auth                   *authHandler
@@ -296,10 +307,57 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 			}
 		})
 	}()
+	type stateReception struct {
+		state *pb.State
+		err   error
+	}
+	received := make(chan stateReception)
+	receiveStop := make(chan struct{})
+	defer close(receiveStop)
+	go func() {
+		for {
+			st, recvErr := stream.Recv()
+			select {
+			case received <- stateReception{st, recvErr}:
+			case <-receiveStop:
+				return
+			case <-stream.Context().Done():
+				return
+			}
+			if recvErr != nil {
+				return
+			}
+		}
+	}()
+	idleTimeout := stateStreamIdleTimeout
+	var idleTimer *time.Timer
+	var idleC <-chan time.Time
+	if idleTimeout > 0 {
+		idleTimer = time.NewTimer(idleTimeout)
+		defer idleTimer.Stop()
+		idleC = idleTimer.C
+	}
 	var state *pb.State
 	var stateCount uint64
 	for {
-		state, err = stream.Recv()
+		if idleTimer != nil {
+			idleTimer.Reset(idleTimeout)
+		}
+		select {
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		case <-idleC:
+			log.Printf("NEZHA>> ReportSystemState idle timeout (%v), clientID: %d\n", idleTimeout, clientID)
+			if abort := grpcx.StreamAbort(stream.Context()); abort != nil {
+				abort()
+			}
+			return ErrStateStreamIdle
+		case reception := <-received:
+			state, err = reception.state, reception.err
+		}
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
 		if err != nil {
 			log.Printf("NEZHA>> ReportSystemState error: %v, clientID: %d\n", err, clientID)
 			return err

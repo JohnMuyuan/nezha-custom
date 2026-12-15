@@ -581,3 +581,24 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  /root/.ssh/aut
 		t.Fatal("interactive ops prompt missing owner sovereignty rollback rule")
 	}
 }
+
+func TestServerReportingOnlineDecoupledFromTaskStream(t *testing.T) {
+	now := time.Now()
+	fresh := &model.Server{Common: model.Common{ID: 42}, Name: "Fresh-NoTaskStream", LastActive: now.Add(-10 * time.Second)}
+	if !isServerReportingOnline(fresh.RuntimeSnapshot().LastActive, now) {
+		t.Fatal("expected server with fresh LastActive to be reporting online")
+	}
+	if b := buildServerBrief(fresh, now); !b.Online {
+		t.Fatal("expected buildServerBrief.Online=true when LastActive is fresh even if TaskStream is nil")
+	}
+
+	stale := &model.Server{Common: model.Common{ID: 43}, Name: "Stale-Server", LastActive: now.Add(-120 * time.Second)}
+	if b := buildServerBrief(stale, now); b.Online {
+		t.Fatal("expected buildServerBrief.Online=false when LastActive is older than 90s")
+	}
+
+	zero := &model.Server{Common: model.Common{ID: 44}, Name: "Never-Reported"}
+	if b := buildServerBrief(zero, now); b.Online {
+		t.Fatal("expected buildServerBrief.Online=false when LastActive is zero")
+	}
+}

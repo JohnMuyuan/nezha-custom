@@ -168,9 +168,15 @@ type aiServerBrief struct {
 	Note        string  `json:"note,omitempty"`
 }
 
+const aiOpsOnlineWindow = 90 * time.Second
+
+func isServerReportingOnline(lastActive, now time.Time) bool {
+	return !lastActive.IsZero() && now.Sub(lastActive) < aiOpsOnlineWindow
+}
+
 func buildServerBrief(s *model.Server, now time.Time) aiServerBrief {
 	snap := s.RuntimeSnapshot()
-	online := s.GetTaskStream() != nil && !snap.LastActive.IsZero() && now.Sub(snap.LastActive) < 90*time.Second
+	online := isServerReportingOnline(snap.LastActive, now)
 
 	var country, ipv4, platform string
 	if s.GeoIP != nil {
