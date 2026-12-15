@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"log"
+	"net"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/ddns"
+	geoipx "github.com/nezhahq/nezha/pkg/geoip"
 	"github.com/nezhahq/nezha/pkg/utils"
 )
 
@@ -115,6 +117,23 @@ func (c *ServerClass) Replace(s *model.Server) bool {
 		return false
 	}
 	s.CopyFromRunningServer(current)
+	if g := s.GeoIP; g != nil {
+		ip := g.IP.IPv4Addr
+		if ip == "" {
+			ip = g.IP.IPv6Addr
+		}
+		fallback := g.CountryCode
+		if ParsePublicNoteCountryCode(current.PublicNote) != "" && ParsePublicNoteCountryCode(s.PublicNote) == "" && ip != "" {
+			if loc, err := geoipx.Lookup(net.ParseIP(ip)); err == nil {
+				fallback = loc
+			}
+		}
+		if resolved := ResolveServerCountryCode(s, ip, fallback); resolved != g.CountryCode {
+			updated := *g
+			updated.CountryCode = resolved
+			s.GeoIP = &updated
+		}
+	}
 	c.publish(s, "")
 	return true
 }

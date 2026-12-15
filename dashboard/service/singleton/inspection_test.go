@@ -145,3 +145,33 @@ func TestIsMainlandChinaServer(t *testing.T) {
 	require.False(t, IsMainlandChinaServer(&model.Server{}))
 	require.False(t, IsMainlandChinaServer(nil))
 }
+
+func TestResolveServerCountryCode(t *testing.T) {
+	oldInsp := InspectionShared
+	InspectionShared = &InspectionClass{
+		cache: map[uint64]*model.ServerInspectionPayload{
+			3: {ServerID: 3, IPQuality: &model.IPQualityReport{IP: "156.226.169.91", Country: "HK"}},
+		},
+	}
+	t.Cleanup(func() { InspectionShared = oldInsp })
+
+	// 1. Matching-IP inspection overrides misclassified MMDB fallback
+	srv := &model.Server{Common: model.Common{ID: 3}}
+	require.Equal(t, "hk", ResolveServerCountryCode(srv, "156.226.169.91", "sc"))
+
+	// 2. Stale inspection from a different IP does NOT override
+	require.Equal(t, "tw", ResolveServerCountryCode(srv, "118.169.75.211", "tw"))
+
+	// 3. Explicit public_note "country_code" overrides both inspection and MMDB
+	srv.PublicNote = `{"billingDataMod":{"cycle":"Month"},"country_code":"SG"}`
+	require.Equal(t, "sg", ResolveServerCountryCode(srv, "156.226.169.91", "sc"))
+
+	// 4. Invalid public_note or non-alpha2 country_code is ignored
+	srv.PublicNote = `{"country_code":"HKG"}`
+	require.Equal(t, "hk", ResolveServerCountryCode(srv, "156.226.169.91", "sc"))
+	srv.PublicNote = `not json`
+	require.Equal(t, "hk", ResolveServerCountryCode(srv, "156.226.169.91", "sc"))
+
+	// 5. No inspection & no override falls back to MMDB
+	require.Equal(t, "us", ResolveServerCountryCode(&model.Server{Common: model.Common{ID: 99}}, "1.1.1.1", "us"))
+}

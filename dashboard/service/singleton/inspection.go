@@ -109,6 +109,55 @@ func IsMainlandChinaServer(server *model.Server) bool {
 	return strings.EqualFold(strings.TrimSpace(server.GeoIP.CountryCode), "cn")
 }
 
+func normalizeISOCountryCode(raw string) string {
+	code := strings.ToLower(strings.TrimSpace(raw))
+	if len(code) != 2 || code[0] < 'a' || code[0] > 'z' || code[1] < 'a' || code[1] > 'z' {
+		return ""
+	}
+	return code
+}
+
+// ParsePublicNoteCountryCode reads an optional top-level "country_code" (ISO-3166 alpha-2)
+// override from a server's public_note JSON so operators can pin broadcast IPs.
+func ParsePublicNoteCountryCode(publicNote string) string {
+	if strings.TrimSpace(publicNote) == "" {
+		return ""
+	}
+	var note struct {
+		CountryCode string `json:"country_code"`
+	}
+	if err := json.Unmarshal([]byte(publicNote), &note); err != nil {
+		return ""
+	}
+	return normalizeISOCountryCode(note.CountryCode)
+}
+
+// ResolveServerCountryCode resolves a server's country code with precedence:
+// public_note "country_code" > matching-IP inspection country (ipapi.is) > offline GeoIP fallback.
+func ResolveServerCountryCode(server *model.Server, ip, fallback string) string {
+	if server != nil {
+		if override := ParsePublicNoteCountryCode(server.PublicNote); override != "" {
+			return override
+		}
+		if InspectionShared != nil && ip != "" {
+			InspectionShared.mu.RLock()
+			p := InspectionShared.cache[server.ID]
+			var inspIP, inspCountry string
+			if p != nil && p.IPQuality != nil {
+				inspIP = strings.TrimSpace(p.IPQuality.IP)
+				inspCountry = p.IPQuality.Country
+			}
+			InspectionShared.mu.RUnlock()
+			if inspIP == ip {
+				if code := normalizeISOCountryCode(inspCountry); code != "" {
+					return code
+				}
+			}
+		}
+	}
+	return fallback
+}
+
 func (ic *InspectionClass) shouldSkipServer(server *model.Server) bool {
 	if server == nil {
 		return true
@@ -513,6 +562,20 @@ func (ic *InspectionClass) savePayload(payload *model.ServerInspectionPayload) {
 	copied := *payload
 	ic.cache[payload.ServerID] = &copied
 	ic.mu.Unlock()
+
+	if payload.IPQuality != nil && ServerShared != nil {
+		if qIP := strings.TrimSpace(payload.IPQuality.IP); qIP != "" {
+			if srv, ok := ServerShared.Get(payload.ServerID); ok && srv != nil {
+				if g := srv.GeoIP; g != nil && (qIP == g.IP.IPv4Addr || qIP == g.IP.IPv6Addr) {
+					if resolved := ResolveServerCountryCode(srv, qIP, g.CountryCode); resolved != g.CountryCode {
+						updated := *g
+						updated.CountryCode = resolved
+						srv.GeoIP = &updated
+					}
+				}
+			}
+		}
+	}
 
 	if DB == nil {
 		return
