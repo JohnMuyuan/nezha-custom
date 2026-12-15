@@ -13,15 +13,8 @@ func openDashboardListener(network, address string, _ dashboardListenerKind) (ne
 	return dashboardListen(network, address)
 }
 
-func serveDashboardHTTPS(server *http.Server, certificatePath, keyPath string) error {
-	addr := server.Addr
-	if addr == "" {
-		addr = ":https"
-	}
-	listener, err := openDashboardListener("tcp", addr, dashboardHTTPSListener)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	return server.ServeTLS(listener, certificatePath, keyPath)
+// serveDashboardHTTPS serves on the listener opened by openDashboardHTTPS
+// with the certificate in server.TLSConfig.
+func serveDashboardHTTPS(server *http.Server, listener net.Listener) error {
+	return server.ServeTLS(listener, "", "")
 }

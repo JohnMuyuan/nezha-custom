@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -71,6 +73,10 @@ func initSystem(bus chan<- *model.Service) error {
 		return err
 	}
 
+	if err := singleton.RegisterAutoHistoryCleanupCron(); err != nil {
+		return err
+	}
+
 	if _, err := singleton.CronShared.AddFunc("0 30 3 * * *", singleton.CleanMonitorHistory); err != nil {
 		return err
 	}
@@ -86,6 +92,14 @@ func initSystem(bus chan<- *model.Service) error {
 
 	// 在线会话保留清理：超出后台设置的统计窗口后删除
 	if _, err := singleton.CronShared.AddFunc("0 30 4 * * *", singleton.PruneOnlineSessions); err != nil {
+		return err
+	}
+
+	// 服务器运行时快照：批量写入，并清理已删除服务器的残留快照
+	if _, err := singleton.CronShared.AddFunc("@every 30s", singleton.FlushServerSnapshots); err != nil {
+		return err
+	}
+	if _, err := singleton.CronShared.AddFunc("0 35 4 * * *", singleton.PruneServerSnapshots); err != nil {
 		return err
 	}
 
@@ -190,9 +204,24 @@ func main() {
 			return nil
 		},
 		func() error { return singleton.InitDBFromPath(dashboardCliParam.DatabaseLocation) },
+		// A compaction requested by a history cleanup runs before anything
+		// else uses the database or anything serves.
+		func() error { singleton.RunPendingVacuum(); return nil },
 		singleton.InitTSDB,
 		func() error { return initSystem(serviceSentinelDispatchBus) }); err != nil {
 		log.Fatal(err)
+	}
+
+	// Applying a restore shuts the dashboard down gracefully and exits with
+	// a non-zero status, so that restart policies limited to failures
+	// (Restart=on-failure, restart: on-failure) start it again as well.
+	restartCtx, requestRestart := context.WithCancel(context.Background())
+	defer requestRestart()
+	var restartRequested atomic.Bool
+	singleton.RequestRestart = func() {
+		log.Println("NEZHA>> Restarting to apply a restore or compact the database")
+		restartRequested.Store(true)
+		requestRestart()
 	}
 
 	l, err := openDashboardListener("tcp", dashboardListenerAddress(singleton.Conf.ListenHost, singleton.Conf.ListenPort), dashboardHTTPListener)
@@ -200,7 +229,18 @@ func main() {
 		log.Fatal(err)
 	}
 	receiptListener, err := openReceiptGateListener()
+	var httpsListener net.Listener
+	var httpsCertificate *tls.Certificate
+	if err == nil {
+		httpsListener, httpsCertificate, err = openDashboardHTTPS(fmt.Sprintf("%s:%d", singleton.Conf.ListenHost, singleton.Conf.HTTPS.ListenPort),
+			singleton.Conf.HTTPS.ListenPort, singleton.Conf.HTTPS.TLSCertPath, singleton.Conf.HTTPS.TLSKeyPath)
+	}
 	if err != nil {
+		for _, listener := range []net.Listener{l, receiptListener, httpsListener} {
+			if listener != nil {
+				_ = listener.Close()
+			}
+		}
 		log.Fatal(err)
 	}
 	if receiptListener != nil {
@@ -229,7 +269,7 @@ func main() {
 	muxServerHTTP.Protocols.SetUnencryptedHTTP2(true)
 
 	var muxServerHTTPS *http.Server
-	if singleton.Conf.HTTPS.ListenPort != 0 {
+	if httpsListener != nil {
 		muxServerHTTPS = &http.Server{
 			ReadHeaderTimeout: dashboardReadHeaderTimeout,
 			MaxHeaderBytes:    dashboardMaxHeaderBytes,
@@ -238,6 +278,7 @@ func main() {
 			Handler:           muxHandler,
 			TLSConfig: &tls.Config{
 				InsecureSkipVerify: singleton.Conf.HTTPS.InsecureTLS,
+				Certificates:       []tls.Certificate{*httpsCertificate},
 			},
 		}
 	}
@@ -245,11 +286,11 @@ func main() {
 	errChan := make(chan error, 2)
 	errHTTPS := errors.New("error from https server")
 
-	if err := graceful.Graceful(func() error {
+	if err := graceful.GracefulContext(restartCtx, func() error {
 		log.Printf("NEZHA>> Dashboard::START ON %s:%d", singleton.Conf.ListenHost, singleton.Conf.ListenPort)
-		if singleton.Conf.HTTPS.ListenPort != 0 {
+		if muxServerHTTPS != nil {
 			go func() {
-				errChan <- serveDashboardHTTPS(muxServerHTTPS, singleton.Conf.HTTPS.TLSCertPath, singleton.Conf.HTTPS.TLSKeyPath)
+				errChan <- serveDashboardHTTPS(muxServerHTTPS, httpsListener)
 			}()
 			log.Printf("NEZHA>> Dashboard::START ON %s:%d", singleton.Conf.ListenHost, singleton.Conf.HTTPS.ListenPort)
 		}
@@ -261,6 +302,7 @@ func main() {
 		log.Println("NEZHA>> Graceful::START")
 		rpc.CloseReceiptGate()
 		singleton.RecordTransferHourlyUsage()
+		singleton.ServerSnapshotShared.Flush(true)
 		singleton.CloseTSDB()
 		log.Println("NEZHA>> Graceful::END")
 		var err error
@@ -277,6 +319,10 @@ func main() {
 	}
 
 	close(errChan)
+	if restartRequested.Load() {
+		log.Println("NEZHA>> Exiting so that the supervisor restarts the dashboard")
+		os.Exit(3)
+	}
 }
 
 // wireNATDashboardCredentialGate connects the NAT ingress to the real

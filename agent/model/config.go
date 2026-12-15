@@ -40,7 +40,7 @@ type AgentConfig struct {
 	TLS                         bool            `koanf:"tls" json:"tls"`                                         // 是否使用TLS加密传输至服务端
 	InsecureTLS                 bool            `koanf:"insecure_tls" json:"insecure_tls"`                       // 是否禁用证书检查
 	UseIPv6CountryCode          bool            `koanf:"use_ipv6_country_code" json:"use_ipv6_country_code"`     // 默认优先展示IPv6旗帜
-	UseGiteeToUpgrade           bool            `koanf:"use_gitee_to_upgrade" json:"use_gitee_to_upgrade"`       // 强制从Gitee获取更新
+	UseGiteeToUpgrade           bool            `koanf:"use_gitee_to_upgrade" json:"use_gitee_to_upgrade"`       // 已弃用：Gitee 镜像已下线，保留以兼容旧配置，等同于 use_atomgit_to_upgrade
 	UseAtomGitToUpgrade         bool            `koanf:"use_atomgit_to_upgrade" json:"use_atomgit_to_upgrade"`   // 强制从AtomGit获取更新
 	DisableNat                  bool            `koanf:"disable_nat" json:"disable_nat"`                         // 关闭内网穿透
 	DisableSendQuery            bool            `koanf:"disable_send_query" json:"disable_send_query"`           // 关闭发送TCP/ICMP/HTTP请求
@@ -144,18 +144,21 @@ func ValidateConfig(c *AgentConfig, isRemoteEdit bool) error {
 		}
 	}
 
-	if !isRemoteEdit {
-		if c.Server == "" {
-			return errors.New("server address should not be empty")
-		}
+	// 远程下发的配置同样要检查连接三要素。调用方是把下发内容叠加在当前配置上再来校验的，
+	// 没带的字段保持原值，所以这里只会拦下“显式把它们改成空或非法值”的推送——
+	// 这种配置一旦落盘，agent 就再也连不回面板，也没法再远程改回来。
+	// isRemoteEdit 目前不再影响校验，参数保留是为了不改调用方。
+	_ = isRemoteEdit
+	if c.Server == "" {
+		return errors.New("server address should not be empty")
+	}
 
-		if c.ClientSecret == "" {
-			return errors.New("client_secret must be specified")
-		}
+	if c.ClientSecret == "" {
+		return errors.New("client_secret must be specified")
+	}
 
-		if _, err := uuid.ParseUUID(c.UUID); err != nil {
-			return err
-		}
+	if _, err := uuid.ParseUUID(c.UUID); err != nil {
+		return err
 	}
 
 	return nil

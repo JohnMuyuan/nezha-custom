@@ -571,6 +571,9 @@ func (ic *InspectionClass) savePayload(payload *model.ServerInspectionPayload) {
 						updated := *g
 						updated.CountryCode = resolved
 						srv.GeoIP = &updated
+						if srv.SetCountryCode(resolved) && ServerSnapshotShared != nil {
+							ServerSnapshotShared.MarkDirty(srv.ID)
+						}
 					}
 				}
 			}

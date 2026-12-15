@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/ddns"
@@ -36,9 +37,16 @@ func NewServerClass() *ServerClass {
 	}
 
 	var servers []model.Server
+	now := time.Now()
 	DB.Find(&servers)
+	snapshots := loadServerSnapshots()
+	lastActive := restoredLastActiveTimes(servers, snapshots)
 	for i := range servers {
 		innerS := &servers[i]
+		innerS.LastActive = boundRestoredLastActive(lastActive[innerS.ID], now)
+		if row, ok := snapshots[innerS.ID]; ok {
+			restoreServerSnapshot(innerS, row)
+		}
 		model.InitServer(innerS)
 		sc.list[innerS.ID] = innerS
 		sc.uuidToID[innerS.UUID] = innerS.ID
@@ -50,6 +58,87 @@ func NewServerClass() *ServerClass {
 	model.OwnerIsAdminLookup = ownerIsAdmin
 
 	return sc
+}
+
+// restoredLastActiveTimes returns the last report time to restore for each
+// server. LastActive only lives in memory, so without it a server that has not
+// reported since the dashboard started would show no last report time at all.
+//
+// The server snapshot is the source: it is written with every snapshot of the
+// runtime state, at once when the Agent disconnects and on graceful shutdown.
+// Servers without a snapshot time (no snapshot yet, e.g. right after the
+// upgrade, or one written after an Agent restart reset the time) fall back to
+// the latest online session, read for all of them in one batch.
+//
+// Either value is the time of an actual report and never later than the last
+// one, so a client judging online by now-last_active <= window still sees the
+// server offline no later than it would have without the restart; internal
+// online checks require Reporting, which stays false until the Agent reports
+// again. After an abnormal exit while the Agent was online, the snapshot time
+// can be up to ServerSnapshotStateInterval old.
+func restoredLastActiveTimes(servers []model.Server, snapshots map[uint64]model.ServerSnapshot) map[uint64]time.Time {
+	times := make(map[uint64]time.Time, len(servers))
+	var fallback []uint64
+	for i := range servers {
+		id := servers[i].ID
+		if row, ok := snapshots[id]; ok && !row.LastActive.IsZero() {
+			times[id] = row.LastActive
+			continue
+		}
+		fallback = append(fallback, id)
+	}
+	for id, at := range onlineHistoryLastActive(fallback) {
+		times[id] = at
+	}
+	return times
+}
+
+// boundRestoredLastActive drops a time ahead of the clock (e.g. the clock was
+// set back), which would show the server online until the clock catches up.
+// Reports set LastActive from time.Now(); the restored value uses the same
+// location so it is serialized with the dashboard's offset like they are.
+func boundRestoredLastActive(at, now time.Time) time.Time {
+	if at.IsZero() || at.After(now) {
+		return time.Time{}
+	}
+	return at.Local()
+}
+
+// latestOnlineSessionIDsQuery selects the latest online session of each of
+// the given servers, served by idx_online_sessions_server_started (server_id,
+// started_at). It returns ids only: the times are read through the model so
+// that they keep their column type.
+const latestOnlineSessionIDsQuery = "SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY started_at DESC, id DESC) AS position" +
+	" FROM online_sessions WHERE server_id IN ?) WHERE position = 1"
+
+// onlineHistoryBatchSize keeps the IN lists well below SQLite's limit of bound
+// parameters.
+const onlineHistoryBatchSize = 500
+
+// onlineHistoryLastActive returns the last report time of the latest online
+// session of each server that has one, in two queries per batch of servers.
+func onlineHistoryLastActive(serverIDs []uint64) map[uint64]time.Time {
+	times := make(map[uint64]time.Time, len(serverIDs))
+	for start := 0; start < len(serverIDs); start += onlineHistoryBatchSize {
+		batch := serverIDs[start:min(start+onlineHistoryBatchSize, len(serverIDs))]
+		var ids []uint64
+		if err := DB.Raw(latestOnlineSessionIDsQuery, batch).Scan(&ids).Error; err != nil {
+			log.Printf("NEZHA>> Failed to load the last active time of %d server(s): %v", len(batch), err)
+			continue
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		var sessions []model.OnlineSession
+		if err := DB.Select("server_id", "last_active_at").Where("id IN ?", ids).Find(&sessions).Error; err != nil {
+			log.Printf("NEZHA>> Failed to load the last active time of %d server(s): %v", len(batch), err)
+			continue
+		}
+		for _, s := range sessions {
+			times[s.ServerID] = s.LastActiveAt
+		}
+	}
+	return times
 }
 
 func (c *ServerClass) ownerServerIDs(ownerUID uint64) []uint64 {
@@ -132,6 +221,9 @@ func (c *ServerClass) Replace(s *model.Server) bool {
 			updated := *g
 			updated.CountryCode = resolved
 			s.GeoIP = &updated
+			if s.SetCountryCode(resolved) && ServerSnapshotShared != nil {
+				ServerSnapshotShared.MarkDirty(s.ID)
+			}
 		}
 	}
 	c.publish(s, "")
@@ -151,7 +243,7 @@ func (c *ServerClass) publish(s *model.Server, uuid string) {
 
 	if s.EnableDDNS {
 		if err := c.UpdateDDNS(s, nil); err != nil {
-			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", err, s.ID)
+			log.Printf("NEZHA>> Failed to update DDNS for server %d: %v", s.ID, err)
 		}
 	}
 
@@ -180,6 +272,7 @@ func (c *ServerClass) Delete(idList []uint64) {
 	c.listMu.Unlock()
 
 	c.sortList()
+	ServerSnapshotShared.Forget(idList)
 }
 
 // setUserID updates in-memory ownership under the server lifecycle lock so a
@@ -209,10 +302,19 @@ func (c *ServerClass) UUIDToID(uuid string) (id uint64, ok bool) {
 }
 
 func (c *ServerClass) UpdateDDNS(server *model.Server, ip *model.IP) error {
+	// 地址未知时不能发起更新。服务器的地址只存在内存里：面板重启后、agent 离线时
+	// 都是空的，而 DDNS 更新把“地址为空”当成“删除这条记录”。以前在这个窗口里保存
+	// 一次服务器，正常机器的 A / AAAA 记录就被删掉了。
+	if ip == nil && server.GeoIP != nil {
+		ip = &server.GeoIP.IP
+	}
+	if ip == nil || (ip.IPv4Addr == "" && ip.IPv6Addr == "") {
+		return nil
+	}
 	confServers := strings.Split(Conf.DNSServers, ",")
 	ctx := context.WithValue(context.Background(), ddns.DNSServerKey{}, utils.IfOr(confServers[0] != "", confServers, utils.DNSServers))
 
-	providers, err := DDNSShared.GetDDNSProvidersFromProfiles(server.DDNSProfiles, utils.IfOr(ip != nil, ip, &server.GeoIP.IP), server.GetUserID())
+	providers, err := DDNSShared.GetDDNSProvidersFromProfiles(server.DDNSProfiles, ip, server.GetUserID())
 	if err != nil {
 		return err
 	}

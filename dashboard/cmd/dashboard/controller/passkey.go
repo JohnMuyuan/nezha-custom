@@ -940,7 +940,7 @@ func issueAndSetJWTCookies(c *gin.Context, jwtConfig *jwt.GinJWTMiddleware, user
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	jwtConfig.SetCookie(c, tokenString)
+	setSessionCookie(c, tokenString)
 	setCSRFCookie(c)
 	return tokenString, expire, nil
 }

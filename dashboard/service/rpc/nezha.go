@@ -7,6 +7,7 @@ import (
 	"log"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jinzhu/copier"
 	"github.com/nezhahq/nezha/pkg/tsdb"
@@ -44,6 +45,45 @@ var stateStreamIdleTimeout = 75 * time.Second
 // ErrStateStreamIdle is returned when ReportSystemState receives no state frame
 // for longer than stateStreamIdleTimeout.
 var ErrStateStreamIdle = errors.New("state stream idle timeout")
+
+// maxTaskResultTextBytes bounds the Agent-chosen output of scheduled tasks and
+// service monitors. Both are meant for a human to read in a notification.
+const maxTaskResultTextBytes = 64 * 1024
+
+const taskResultTruncatedSuffix = "\n...(truncated)"
+
+// truncateTaskResultText cuts oversized output on a rune boundary so the kept
+// part stays valid UTF-8 for JSON and the database.
+func truncateTaskResultText(text string) string {
+	if len(text) <= maxTaskResultTextBytes {
+		return text
+	}
+	keep := maxTaskResultTextBytes
+	for keep > 0 && !utf8.RuneStart(text[keep]) {
+		keep--
+	}
+	return text[:keep] + taskResultTruncatedSuffix
+}
+
+// maxPendingTaskNotificationsPerStream 是一条 agent 任务流上同时在发的通知数上限。
+const maxPendingTaskNotificationsPerStream = 4
+
+// dispatchTaskNotification 异步发送一条通知，但同一条任务流上最多同时发
+// cap(pending) 条；名额用完后在调用方（这条流的接收循环）里同步发送。
+// 结果上报的频率由 agent 决定：不设上限的话，一台 agent 连续上报失败结果就能
+// 堆出任意多个各持有 64KiB 文本、最长挂 10 分钟的协程。超额时只让这台 agent
+// 自己的接收循环慢下来，不丢通知，也不影响其他 agent。
+func dispatchTaskNotification(pending chan struct{}, send func()) {
+	select {
+	case pending <- struct{}{}:
+		go func() {
+			defer func() { <-pending }()
+			send()
+		}()
+	default:
+		send()
+	}
+}
 
 type NezhaHandler struct {
 	Auth                   *authHandler
@@ -142,6 +182,7 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 	// Returning the handler cancels the real gRPC stream and wakes a blocked Send.
 	// A single receiver allows the handler to observe send-side failure while Recv waits.
 	failed := server.TaskStreamFailure(stream)
+	pendingTaskNotifications := make(chan struct{}, maxPendingTaskNotificationsPerStream)
 	type taskReception struct {
 		result *pb.TaskResult
 		err    error
@@ -192,6 +233,12 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 		if result != nil {
 			result.Delay = float32(model.FiniteStateValue(float64(result.Delay)))
 		}
+		// Scheduled-task and service-monitor results end up in notification
+		// bodies, monitor history and the service API. The agent chooses their
+		// length, so an agent could push megabytes per message into all three.
+		if result.GetType() == model.TaskTypeCommand || model.IsServiceSentinelNeeded(result.GetType()) {
+			result.Data = truncateTaskResultText(result.GetData())
+		}
 		switch result.GetType() {
 		case model.TaskTypeCommand:
 			if singleton.InspectionShared != nil && singleton.InspectionShared.HandleCommandResult(clientID, result) {
@@ -207,13 +254,21 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 				// 保存当前服务器状态信息
 				var curServer model.Server
 				copier.Copy(&curServer, server)
+				// 通知必须异步发：webhook 最长会等 10 分钟，同步发送会把这台 agent 的
+				// 接收循环卡住，期间它的探测结果和 MCP 调用结果都收不进来。
 				if cr.PushSuccessful && result.GetSuccessful() {
-					singleton.NotificationShared.SendNotification(cr.NotificationGroupID, fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Successfully"),
-						cr.Name, server.Name, result.GetData()), "", &curServer)
+					message := fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Successfully"),
+						cr.Name, server.Name, result.GetData())
+					dispatchTaskNotification(pendingTaskNotifications, func() {
+						singleton.NotificationShared.SendNotification(cr.NotificationGroupID, message, "", &curServer)
+					})
 				}
 				if !result.GetSuccessful() {
-					singleton.NotificationShared.SendNotification(cr.NotificationGroupID, fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Failed"),
-						cr.Name, server.Name, result.GetData()), "", &curServer)
+					message := fmt.Sprintf("[%s] %s, %s\n%s", singleton.Localizer.T("Scheduled Task Executed Failed"),
+						cr.Name, server.Name, result.GetData())
+					dispatchTaskNotification(pendingTaskNotifications, func() {
+						singleton.NotificationShared.SendNotification(cr.NotificationGroupID, message, "", &curServer)
+					})
 				}
 				singleton.DB.Model(cr).Updates(model.Cron{
 					LastExecutedAt: time.Now().Add(time.Second * -1 * time.Duration(result.GetDelay())),
@@ -305,6 +360,8 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 			if singleton.OnlineHistoryShared != nil {
 				singleton.OnlineHistoryShared.RecordOffline(clientID, time.Now())
 			}
+			// Persist the last state at once, not only within the throttle.
+			singleton.ServerSnapshotShared.MarkDirty(clientID)
 		})
 	}()
 	type stateReception struct {
@@ -412,6 +469,7 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 		if !accepted {
 			return errors.New("state stream superseded")
 		}
+		singleton.ServerSnapshotShared.ObserveState(clientID, lastActive)
 
 		if err := notifyStateReceived(clientID, server.UUID, lease.Generation(), stateCount); err != nil {
 			return err
@@ -443,7 +501,12 @@ func (s *NezhaHandler) onReportSystemInfo(c context.Context, r *pb.Host) (model.
 	 * 当 agent 重启时，bootTime 变大，agent 端会先上报 host 信息，然后上报 state 信息
 	 * 这时可以借助上报顺序的空档，立即记录停机前的数据并重置 Prev* 数据，并由接下来的 state 方法重新赋值
 	 */
-	return server.RuntimeHandle().ApplyHostReport(&host, time.Now(), singleton.PersistTransfer)
+	result, err := singleton.ApplyHostReport(server, &host)
+	// Unchanged host reports must not persist the state ahead of its throttle.
+	if err == nil && result.HostChanged {
+		singleton.ServerSnapshotShared.MarkDirty(clientID)
+	}
+	return result, err
 }
 
 func (s *NezhaHandler) ReportSystemInfo(c context.Context, r *pb.Host) (*pb.Receipt, error) {

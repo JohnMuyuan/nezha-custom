@@ -132,6 +132,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	// 「自我管理」类端点 — 显式禁止 PAT 访问（避免 PAT 自我提权链）。
 	patForbidden := restPATForbiddenMiddleware()
 	auth.POST("/refresh-token", patForbidden, authMiddleware.RefreshHandler)
+	auth.POST("/logout", patForbidden, commonHandler(logout))
 	auth.GET("/profile", patForbidden, commonHandler(getProfile))
 	auth.POST("/profile", patForbidden, commonHandler(updateProfile))
 	auth.POST("/profile/2fa/setup", patForbidden, commonHandler(setupTOTP))
@@ -239,6 +240,10 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	auth.POST("/inspections/run-all", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runAllServerInspections))
 	auth.POST("/inspections/:id/run", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runServerInspection))
 	auth.POST("/maintenance", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runMaintenance))
+	auth.GET("/database/usage", restScopeMiddleware(model.ScopeAdminAll), adminHandler(getDatabaseUsage))
+	auth.POST("/database/history-cleanup", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startHistoryCleanup))
+	auth.POST("/database/compact", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startDatabaseCompaction))
+	auth.PUT("/database/history-retention", restScopeMiddleware(model.ScopeAdminAll), adminHandler(setHistoryRetention))
 
 	aiOpsGroup := auth.Group("/ai-ops", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
 	aiOpsGroup.GET("/config", adminHandler(getAIOpsConfig))
@@ -550,6 +555,8 @@ func fallbackToFrontend(frontendDist fs.FS) func(*gin.Context) {
 		regexp.MustCompile(`^/dashboard/settings/mcp-oauth$`),
 		regexp.MustCompile(`^/dashboard/mcp/authorize$`),
 		regexp.MustCompile(`^/dashboard/settings/frontends$`),
+		regexp.MustCompile(`^/dashboard/settings/backup$`),
+		regexp.MustCompile(`^/dashboard/settings/database$`),
 		// 注意：这里的白名单决定哪些 URL 走 index.html fallback；漏一条就会把
 		// 直接刷新该页面变成 404（HTTP 状态码层面，body 仍是 index.html，所以
 		// 浏览器内 SPA 看起来正常，但 monitoring / 链接预览会以为站点挂了）。

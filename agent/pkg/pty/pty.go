@@ -19,8 +19,11 @@ var _ IPty = (*Pty)(nil)
 var defaultShells = []string{"zsh", "fish", "bash", "sh"}
 
 type Pty struct {
+	// tty 是 PTY 主端，尺寸等 ioctl 走它。
 	tty *os.File
-	cmd *exec.Cmd
+	// transfer 是读写用的句柄，见 interruptibleTransferFile。
+	transfer *os.File
+	cmd      *exec.Cmd
 }
 
 func DownloadDependency() error {
@@ -47,7 +50,7 @@ func Start() (IPty, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Pty{tty: tty, cmd: cmd}, nil
+	return &Pty{tty: tty, transfer: interruptibleTransferFile(tty), cmd: cmd}, nil
 }
 
 func terminalEnvironment(base []string) []string {
@@ -71,11 +74,11 @@ func terminalEnvironment(base []string) []string {
 }
 
 func (pty *Pty) Write(p []byte) (n int, err error) {
-	return pty.tty.Write(p)
+	return pty.transfer.Write(p)
 }
 
 func (pty *Pty) Read(p []byte) (n int, err error) {
-	return pty.tty.Read(p)
+	return pty.transfer.Read(p)
 }
 
 func (pty *Pty) Getsize() (uint16, uint16, error) {
@@ -129,13 +132,17 @@ func (pty *Pty) killChildProcess(c *exec.Cmd) error {
 }
 
 func (pty *Pty) Close() error {
-	// Kill the shell process group before closing tty so the slave side closes
-	// promptly and releases any blocked Read on /dev/ptmx.
+	// Kill the shell process group first so the slave PTY closes and releases
+	// any blocked Read, then close the transfer handle and master tty.
 	killErr := pty.killChildProcess(pty.cmd)
-	var ttyErr error
+	var transferErr, ttyErr error
+	if pty.transfer != nil && pty.transfer != pty.tty {
+		_ = pty.transfer.SetReadDeadline(time.Now())
+		transferErr = pty.transfer.Close()
+	}
 	if pty.tty != nil {
 		_ = pty.tty.SetReadDeadline(time.Now())
 		ttyErr = pty.tty.Close()
 	}
-	return errors.Join(ttyErr, killErr)
+	return errors.Join(transferErr, ttyErr, killErr)
 }

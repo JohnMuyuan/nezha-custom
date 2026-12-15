@@ -14,6 +14,7 @@ import {
 import {
     Form,
     FormControl,
+    FormDescription,
     FormField,
     FormItem,
     FormLabel,
@@ -21,6 +22,7 @@ import {
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
     Select,
@@ -35,7 +37,8 @@ import { asOptionalField } from "@/lib/utils"
 import { ModelDDNSProfile } from "@/types"
 import { ddnsRequestTypes, ddnsTypes } from "@/types"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { useState } from "react"
+import { CircleHelp } from "lucide-react"
+import { ReactNode, useState } from "react"
 import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -44,6 +47,55 @@ import { z } from "zod"
 
 import { Textarea } from "./ui/textarea"
 
+// Example webhook URL. It is longer than the input, so the hint below shows
+// it in full as well.
+export const webhookURLExample =
+    "https://ddns.example.com/update?hostname=#domain#&type=#record#&ip=#ip#"
+
+// Example request body for the webhook provider. It must stay valid JSON: the
+// dashboard substitutes placeholders without adding quotes (JSON type), and
+// parses the template as a JSON object (Form type).
+export const webhookRequestBodyExample = `{
+  "ip": "#ip#",
+  "domain": "#domain#"
+}`
+
+// Defaults for new profiles only. Both fields are optional in the API, and the
+// selects used to start empty: a webhook saved that way fails every update,
+// since without a request type the dashboard rejects any method other than GET
+// and DELETE, and an empty method is sent as GET. GET (what an empty method
+// already meant) and JSON are also the notifier form's defaults. Saved profiles
+// keep what they have: filling in only the missing one of the two would change
+// how an existing webhook is sent (an empty method with a JSON body is sent as
+// GET with that body, an explicit GET sends none).
+const defaultWebhookMethod = 1 // GET, see ddnsTypes
+const defaultWebhookRequestType = 1 // JSON, see ddnsRequestTypes
+
+// Select value for a form field. An unset field must stay undefined so the
+// select shows its placeholder; `${undefined}` would select the nonexistent
+// item "undefined" and leave the select blank.
+const selectValue = (v: unknown) =>
+    v === undefined || v === null || v === "" ? undefined : String(v)
+
+// Help icon next to a field label. The text opens on click (or Enter/Space),
+// so it also works on touch screens and with the keyboard.
+const FieldHelp = ({ label, children }: { label: string; children: ReactNode }) => (
+    <Popover>
+        <PopoverTrigger asChild>
+            <button
+                type="button"
+                aria-label={label}
+                className="inline-flex items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+                <CircleHelp className="h-4 w-4" />
+            </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80 space-y-2 text-sm">
+            {children}
+        </PopoverContent>
+    </Popover>
+)
+
 interface DDNSCardProps {
     data?: ModelDDNSProfile
     providers: string[]
@@ -51,7 +103,7 @@ interface DDNSCardProps {
 }
 
 const ddnsFormSchema = z.object({
-    max_retries: z.coerce.number().int().min(1),
+    max_retries: z.coerce.number().int().min(1).max(10),
     enable_ipv4: asOptionalField(z.boolean()),
     enable_ipv6: asOptionalField(z.boolean()),
     name: z.string().min(1),
@@ -72,24 +124,27 @@ type DDNSFormData = z.output<typeof ddnsFormSchema>
 
 export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) => {
     const { t } = useTranslation()
-    const form = useForm<DDNSFormInput, unknown, DDNSFormData>({
-        resolver: zodResolver(ddnsFormSchema),
-        defaultValues: data
+    // The dashboard does not send these four saved values back, and leaving
+    // them empty on edit keeps them. Say so in the empty field itself.
+    const keepHint = t("DDNSForm.KeepSavedValue")
+    // 表单要显示的值。打开编辑弹窗时会用它重置表单（见 handleOpenChange）。
+    const formValuesOf = (source: typeof data) =>
+        source
             ? {
-                  max_retries: data.max_retries ?? 3,
-                  enable_ipv4: data.enable_ipv4 ?? false,
-                  enable_ipv6: data.enable_ipv6 ?? false,
-                  name: data.name ?? "",
-                  provider: data.provider ?? "dummy",
-                  domains: data.domains ?? [],
-                  domains_raw: conv.arrToStr(data.domains ?? []),
-                  access_id: data.access_id ?? "",
-                  access_secret: data.access_secret ?? "",
-                  webhook_url: data.webhook_url ?? "",
-                  webhook_method: data.webhook_method,
-                  webhook_request_type: data.webhook_request_type,
-                  webhook_request_body: data.webhook_request_body ?? "",
-                  webhook_headers: data.webhook_headers ?? "",
+                  max_retries: source.max_retries ?? 3,
+                  enable_ipv4: source.enable_ipv4 ?? false,
+                  enable_ipv6: source.enable_ipv6 ?? false,
+                  name: source.name ?? "",
+                  provider: source.provider ?? "dummy",
+                  domains: source.domains ?? [],
+                  domains_raw: conv.arrToStr(source.domains ?? []),
+                  access_id: source.access_id ?? "",
+                  access_secret: source.access_secret ?? "",
+                  webhook_url: source.webhook_url ?? "",
+                  webhook_method: source.webhook_method,
+                  webhook_request_type: source.webhook_request_type,
+                  webhook_request_body: source.webhook_request_body ?? "",
+                  webhook_headers: source.webhook_headers ?? "",
               }
             : {
                   max_retries: 3,
@@ -102,17 +157,31 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                   access_id: "",
                   access_secret: "",
                   webhook_url: "",
-                  webhook_method: undefined,
-                  webhook_request_type: undefined,
+                  webhook_method: defaultWebhookMethod,
+                  webhook_request_type: defaultWebhookRequestType,
                   webhook_request_body: "",
                   webhook_headers: "",
-              },
+              }
+
+    const form = useForm<DDNSFormInput, unknown, DDNSFormData>({
+        resolver: zodResolver(ddnsFormSchema),
+        defaultValues: formValuesOf(data),
         resetOptions: {
             keepDefaultValues: false,
         },
     })
 
     const [open, setOpen] = useState(false)
+
+    // 编辑弹窗每次打开都要用当前这一行的数据重置表单。表单的初始值只在组件挂载时
+    // 读取一次，而这个组件会跨列表刷新一直存活：不重置的话，保存后再打开看到的
+    // 还是修改前的旧值，直接保存就把新数据盖回去了。
+    const handleOpenChange = (nextOpen: boolean) => {
+        if (nextOpen && data) {
+            form.reset(formValuesOf(data))
+        }
+        setOpen(nextOpen)
+    }
 
     const onSubmit = async (values: DDNSFormData) => {
         try {
@@ -135,7 +204,7 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
     }
 
     return (
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogTrigger asChild>
                 {data ? <IconButton variant="outline" icon="edit" /> : <IconButton icon="plus" />}
             </DialogTrigger>
@@ -169,11 +238,15 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                             <FormLabel>{t("Provider")}</FormLabel>
                                             <Select
                                                 onValueChange={field.onChange}
-                                                defaultValue={`${field.value}`}
+                                                defaultValue={selectValue(field.value)}
                                             >
                                                 <FormControl>
                                                     <SelectTrigger>
-                                                        <SelectValue placeholder="Select service type" />
+                                                        <SelectValue
+                                                            placeholder={t(
+                                                                "DDNSForm.SelectProvider",
+                                                            )}
+                                                        />
                                                     </SelectTrigger>
                                                 </FormControl>
                                                 <SelectContent>
@@ -208,7 +281,16 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                     name="access_id"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>{t("Credential")} 1</FormLabel>
+                                            <div className="flex items-center gap-1.5">
+                                                <FormLabel>{t("Credential")} 1</FormLabel>
+                                                <FieldHelp
+                                                    label={t("DDNSForm.ShowHelp", {
+                                                        field: `${t("Credential")} 1`,
+                                                    })}
+                                                >
+                                                    <p>{t("DDNSForm.CredentialIDHint")}</p>
+                                                </FieldHelp>
+                                            </div>
                                             <FormControl>
                                                 <Input placeholder="Token ID" {...field} />
                                             </FormControl>
@@ -221,9 +303,21 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                     name="access_secret"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>{t("Credential")} 2</FormLabel>
+                                            <div className="flex items-center gap-1.5">
+                                                <FormLabel>{t("Credential")} 2</FormLabel>
+                                                <FieldHelp
+                                                    label={t("DDNSForm.ShowHelp", {
+                                                        field: `${t("Credential")} 2`,
+                                                    })}
+                                                >
+                                                    <p>{t("DDNSForm.CredentialSecretHint")}</p>
+                                                </FieldHelp>
+                                            </div>
                                             <FormControl>
-                                                <Input placeholder="Token Secret" {...field} />
+                                                <Input
+                                                    placeholder={data ? keepHint : "Token Secret"}
+                                                    {...field}
+                                                />
                                             </FormControl>
                                             <FormMessage />
                                         </FormItem>
@@ -236,10 +330,23 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                         const { value, ...fieldProps } = field
                                         return (
                                             <FormItem>
-                                                <FormLabel>{t("MaximumRetryAttempts")}</FormLabel>
+                                                <div className="flex items-center gap-1.5">
+                                                    <FormLabel>
+                                                        {t("MaximumRetryAttempts")}
+                                                    </FormLabel>
+                                                    <FieldHelp
+                                                        label={t("DDNSForm.ShowHelp", {
+                                                            field: t("MaximumRetryAttempts"),
+                                                        })}
+                                                    >
+                                                        <p>{t("DDNSForm.MaxRetriesHint")}</p>
+                                                    </FieldHelp>
+                                                </div>
                                                 <FormControl>
                                                     <Input
                                                         type="number"
+                                                        min={1}
+                                                        max={10}
                                                         placeholder="3"
                                                         value={String(value ?? "")}
                                                         {...fieldProps}
@@ -255,10 +362,27 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                     name="webhook_url"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>Webhook URL</FormLabel>
+                                            <div className="flex items-center gap-1.5">
+                                                <FormLabel>Webhook URL</FormLabel>
+                                                <FieldHelp
+                                                    label={t("DDNSForm.ShowHelp", {
+                                                        field: "Webhook URL",
+                                                    })}
+                                                >
+                                                    <p>{t("DDNSForm.WebhookURLHint")}</p>
+                                                    <p className="break-all">
+                                                        {t("DDNSForm.WebhookURLExample", {
+                                                            url: webhookURLExample,
+                                                        })}
+                                                    </p>
+                                                    <p>{t("DDNSForm.PlaceholdersHint")}</p>
+                                                </FieldHelp>
+                                            </div>
                                             <FormControl>
                                                 <Input
-                                                    placeholder="https://ddns.example.com/?record=#record#"
+                                                    placeholder={
+                                                        data ? keepHint : webhookURLExample
+                                                    }
                                                     {...field}
                                                 />
                                             </FormControl>
@@ -274,11 +398,15 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                             <FormLabel>Webhook {t("RequestMethod")}</FormLabel>
                                             <Select
                                                 onValueChange={field.onChange}
-                                                defaultValue={`${field.value}`}
+                                                defaultValue={selectValue(field.value)}
                                             >
                                                 <FormControl>
                                                     <SelectTrigger>
-                                                        <SelectValue placeholder="Webhook Request Method" />
+                                                        <SelectValue
+                                                            placeholder={t(
+                                                                "DDNSForm.SelectRequestMethod",
+                                                            )}
+                                                        />
                                                     </SelectTrigger>
                                                 </FormControl>
                                                 <SelectContent>
@@ -301,11 +429,15 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                             <FormLabel>Webhook {t("RequestType")}</FormLabel>
                                             <Select
                                                 onValueChange={field.onChange}
-                                                defaultValue={`${field.value}`}
+                                                defaultValue={selectValue(field.value)}
                                             >
                                                 <FormControl>
                                                     <SelectTrigger>
-                                                        <SelectValue placeholder="Webhook Request Type" />
+                                                        <SelectValue
+                                                            placeholder={t(
+                                                                "DDNSForm.SelectRequestType",
+                                                            )}
+                                                        />
                                                     </SelectTrigger>
                                                 </FormControl>
                                                 <SelectContent>
@@ -327,11 +459,24 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                     name="webhook_headers"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>Webhook {t("RequestHeader")}</FormLabel>
+                                            <div className="flex items-center gap-1.5">
+                                                <FormLabel>Webhook {t("RequestHeader")}</FormLabel>
+                                                <FieldHelp
+                                                    label={t("DDNSForm.ShowHelp", {
+                                                        field: `Webhook ${t("RequestHeader")}`,
+                                                    })}
+                                                >
+                                                    <p>{t("DDNSForm.HeadersHint")}</p>
+                                                </FieldHelp>
+                                            </div>
                                             <FormControl>
                                                 <Textarea
                                                     className="resize-y"
-                                                    placeholder='{"User-Agent":"Nezha-Agent"}'
+                                                    placeholder={
+                                                        data
+                                                            ? keepHint
+                                                            : '{"User-Agent":"Nezha-Agent"}'
+                                                    }
                                                     {...field}
                                                 />
                                             </FormControl>
@@ -344,14 +489,29 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                     name="webhook_request_body"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>Webhook {t("RequestBody")}</FormLabel>
+                                            <div className="flex items-center gap-1.5">
+                                                <FormLabel>Webhook {t("RequestBody")}</FormLabel>
+                                                <FieldHelp
+                                                    label={t("DDNSForm.ShowHelp", {
+                                                        field: `Webhook ${t("RequestBody")}`,
+                                                    })}
+                                                >
+                                                    <p>{t("DDNSForm.RequestBodyHint")}</p>
+                                                    <p>{t("DDNSForm.PlaceholdersHint")}</p>
+                                                </FieldHelp>
+                                            </div>
                                             <FormControl>
                                                 <Textarea
                                                     className="resize-y"
-                                                    placeholder='{&#13;&#10; "ip": #ip#,&#13;&#10; "domain": "#domain#"&#13;&#10;}'
+                                                    placeholder={
+                                                        data ? keepHint : webhookRequestBodyExample
+                                                    }
                                                     {...field}
                                                 />
                                             </FormControl>
+                                            <FormDescription>
+                                                {t("DDNSForm.RequestBodyShortHint")}
+                                            </FormDescription>
                                             <FormMessage />
                                         </FormItem>
                                     )}
@@ -370,6 +530,13 @@ export const DDNSCard: React.FC<DDNSCardProps> = ({ data, providers, mutate }) =
                                                     <Label className="text-sm">
                                                         {t("Enable")} IPv4
                                                     </Label>
+                                                    <FieldHelp
+                                                        label={t("DDNSForm.ShowHelp", {
+                                                            field: "IPv4/IPv6",
+                                                        })}
+                                                    >
+                                                        <p>{t("DDNSForm.IPVersionHint")}</p>
+                                                    </FieldHelp>
                                                 </div>
                                             </FormControl>
                                             <FormMessage />

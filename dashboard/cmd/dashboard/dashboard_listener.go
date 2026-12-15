@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"time"
@@ -30,4 +31,19 @@ func dashboardListen(network, address string) (net.Listener, error) {
 
 func dashboardListenerAddress(host string, port uint16) string {
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+func openDashboardHTTPS(address string, port uint16, certPath, keyPath string) (net.Listener, *tls.Certificate, error) {
+	if port == 0 {
+		return nil, nil, nil
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("https: load certificate: %w", err)
+	}
+	l, err := openDashboardListener("tcp", address, dashboardHTTPSListener)
+	if err != nil {
+		return nil, nil, fmt.Errorf("https: %w", err)
+	}
+	return l, &cert, nil
 }

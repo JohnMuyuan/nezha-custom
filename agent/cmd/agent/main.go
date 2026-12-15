@@ -186,6 +186,16 @@ func main() {
 		},
 		Commands: []*cli.Command{
 			{
+				// Offline diagnostic used by release pipelines to verify the
+				// injected self-update repository; see self_update_source.go.
+				Name:   "update-repo",
+				Usage:  "输出自更新使用的仓库",
+				Hidden: true,
+				Action: func(c *cli.Context) error {
+					return printUpdateRepo(c.App.Writer)
+				},
+			},
+			{
 				Name:  "edit",
 				Usage: "编辑配置文件",
 				Flags: []cli.Flag{
@@ -281,9 +291,12 @@ func run() {
 			reconnectAfterSessionExit(session, sessionShutdown{graceContext: graceContext, cause: cause}, retry)
 		}
 
-		timeOutCtx, cancel := context.WithTimeout(session.streamContext, 10*time.Second)
 		config := loadRuntimeConfig()
-		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, monitor.GetHost(config).PB())
+		// 主机信息要在开始计时之前采集好：其中的 GPU 型号要运行厂商工具，慢的机器上
+		// 要好几秒，算进 RPC 的 10 秒期限里会让第一次上报必然超时并重连。
+		hostInfo := monitor.GetHost(config).PB()
+		timeOutCtx, cancel := context.WithTimeout(session.streamContext, 10*time.Second)
+		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, hostInfo)
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
 			cancel()
@@ -482,11 +495,13 @@ func reportHost(parent context.Context, config *model.AgentConfig) bool {
 	}
 	defer hostStatus.Store(false)
 	if client != nil && initialized {
+		// 采集主机信息的耗时不能算进 RPC 的期限（见首次上报处的说明）。
+		hostInfo := reportMonitorDependencies.getHost(config).PB()
 		rpcContext, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		// The parent must reach the actual RPC; timing out only the caller orphans
 		// the underlying gRPC operation after the connection session is canceled.
-		receipt, err := client.ReportSystemInfo2(rpcContext, reportMonitorDependencies.getHost(config).PB())
+		receipt, err := client.ReportSystemInfo2(rpcContext, hostInfo)
 		if err != nil {
 			printf("ReportSystemInfo2 error: %v", err)
 			return false
@@ -607,17 +622,9 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 
 	printf("检查更新: %v", v)
 	var latest *selfupdate.Release
-	switch {
-	case config.useGiteeToUpgrade:
-		updater, erru := selfupdate.NewGiteeUpdater(selfupdate.Config{
-			BinaryName: binaryName,
-		})
-		if erru != nil {
-			printf("更新失败: %v", erru)
-			return
-		}
-		latest, err = updater.UpdateSelf(v, "naibahq/agent")
-	case config.useAtomGitToUpgrade:
+	source := selectUpdateSource(updateRepo, config, monitor.CachedCountryCode())
+	switch source.kind {
+	case updateSourceAtomGit:
 		updater, erru := selfupdate.NewAtomGitUpdater(selfupdate.Config{
 			BinaryName: binaryName,
 		})
@@ -625,27 +632,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "naiba/nezha-agent")
-	case monitor.CachedCountryCode() == "cn":
-		if rand.Intn(2) == 0 {
-			updater, erru := selfupdate.NewGiteeUpdater(selfupdate.Config{
-				BinaryName: binaryName,
-			})
-			if erru != nil {
-				printf("更新失败: %v", erru)
-				return
-			}
-			latest, err = updater.UpdateSelf(v, "naibahq/agent")
-		} else {
-			updater, erru := selfupdate.NewAtomGitUpdater(selfupdate.Config{
-				BinaryName: binaryName,
-			})
-			if erru != nil {
-				printf("更新失败: %v", erru)
-				return
-			}
-			latest, err = updater.UpdateSelf(v, "naiba/nezha-agent")
-		}
+		latest, err = updater.UpdateSelf(v, source.repo)
 	default:
 		updater, erru := selfupdate.NewUpdater(selfupdate.Config{
 			BinaryName: binaryName,
@@ -654,7 +641,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "nezhahq/agent")
+		latest, err = updater.UpdateSelf(v, source.repo)
 	}
 
 	if err != nil {
@@ -777,6 +764,8 @@ func handleHttpGetTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 	}
 }
 
+var commandTaskTimeout = 2 * time.Hour
+
 func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *pb.TaskResult) {
 	if gates.disableCommandExecute {
 		result.Data = "此 Agent 已禁止命令执行"
@@ -790,7 +779,7 @@ func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 		result.Data = err.Error()
 		return
 	}
-	timeout := time.NewTimer(time.Hour * 2)
+	timeout := time.NewTimer(commandTaskTimeout)
 	cmd := processgroup.NewCommand(task.GetData())
 	var b bytes.Buffer
 	cmd.Stdout = &b
@@ -804,26 +793,36 @@ func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 		return
 	}
 	pg.AddProcess(cmd)
+	// 超时协程只允许置标志位、终止进程组，不能碰 result：result 由本协程写入，
+	// 两边同时写 result.Data（以及并发调用 pg.Dispose）都是数据竞争。
+	var timedOut atomic.Bool
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-timeout.C:
-			result.Data = "任务执行超时\n"
+			timedOut.Store(true)
 			pg.Dispose()
 		case <-endCh:
 			timeout.Stop()
 		}
 	}()
-	if err = cmd.Wait(); err != nil {
-		result.Data += fmt.Sprintf("%s\n%s", b.String(), err.Error())
-	} else {
-		result.Data = b.String()
-		result.Successful = true
-	}
+	err = cmd.Wait()
 	// Always signal completion so the timeout goroutine exits and stops the
 	// timer, regardless of whether the command succeeded or failed. The
 	// previous code only closed endCh on success, stranding one goroutine and
 	// one 2h timer for every non-zero-exit command.
 	close(endCh)
+	<-watcherDone
+	if err != nil {
+		if timedOut.Load() {
+			result.Data = "任务执行超时\n"
+		}
+		result.Data += fmt.Sprintf("%s\n%s", b.String(), err.Error())
+	} else {
+		result.Data = b.String()
+		result.Successful = true
+	}
 	pg.Dispose()
 	result.Delay = float32(time.Since(startedAt).Seconds())
 }

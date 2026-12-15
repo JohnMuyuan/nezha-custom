@@ -3,6 +3,18 @@ import { deleteWAF } from "@/api/waf"
 import { ActionButtonGroup } from "@/components/action-button-group"
 import { HeaderButtonGroup } from "@/components/header-button-group"
 import { SettingsTab } from "@/components/settings-tab"
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
     Pagination,
@@ -36,6 +48,39 @@ import { useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import useSWR from "swr"
 
+function UnblockRangeButton({ range, mutate }: { range: string; mutate: () => Promise<unknown> }) {
+    const { t } = useTranslation()
+    const unblock = async () => {
+        try {
+            await deleteWAF([range])
+        } catch (error: any) {
+            toast(t("Error"), { description: error.message })
+        }
+        await mutate()
+    }
+    return (
+        <AlertDialog>
+            <AlertDialogTrigger asChild>
+                <Button variant="outline" size="sm">
+                    {t("UnblockRange")}
+                </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent className="sm:max-w-lg">
+                <AlertDialogHeader>
+                    <AlertDialogTitle>{t("UnblockRange")}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        {t("UnblockRangeDescription", { range })}
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel>{t("Close")}</AlertDialogCancel>
+                    <AlertDialogAction onClick={unblock}>{t("Confirm")}</AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+    )
+}
+
 export default function WAFPage() {
     const { t } = useTranslation()
     const { profile } = useAuth()
@@ -62,86 +107,115 @@ export default function WAFPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [error])
 
-    let columns: ColumnDef<typeof selectableTableFeatures, ModelWAFApiMock>[] = [
-        {
-            id: "select",
-            header: ({ table }) => (
-                <Checkbox
-                    checked={
-                        table.getIsAllPageRowsSelected() ||
-                        (table.getIsSomePageRowsSelected() && "indeterminate")
-                    }
-                    onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-                    aria-label="Select all"
-                />
-            ),
-            cell: ({ row }) => (
-                <Checkbox
-                    checked={row.getIsSelected()}
-                    onCheckedChange={(value) => row.toggleSelected(!!value)}
-                    aria-label="Select row"
-                />
-            ),
-            enableHiding: false,
-        },
-        {
-            header: "IP",
-            accessorKey: "ip",
-            accessorFn: (row) => row.ip,
-        },
-        {
-            header: t("Count"),
-            accessorKey: "count",
-            accessorFn: (row) => row.count,
-        },
-        {
-            header: t("LastBlockReason"),
-            accessorKey: "lastBlockReason",
-            accessorFn: (row) => row.block_reason,
-            cell: ({ row }) => <span>{wafBlockReasons[row.original.block_reason] || ""}</span>,
-        },
-        {
-            header: t("BlockIdentifier"),
-            accessorKey: "BlockIdentifier",
-            accessorFn: (row) => {
-                return wafBlockIdentifiers[row.block_identifier] || row.block_identifier
+    // 列定义必须保持同一个引用：每次渲染都重建的话，表格会把每一行的单元格
+    // 卸载重建，行内已经打开的确认框跟着被关掉。这两页的数据刷新最频繁。
+    const columns = useMemo(() => {
+        const allColumns: ColumnDef<typeof selectableTableFeatures, ModelWAFApiMock>[] = [
+            {
+                id: "select",
+                header: ({ table }) => (
+                    <Checkbox
+                        checked={
+                            table.getIsAllPageRowsSelected() ||
+                            (table.getIsSomePageRowsSelected() && "indeterminate")
+                        }
+                        onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+                        aria-label="Select all"
+                    />
+                ),
+                cell: ({ row }) => (
+                    <Checkbox
+                        checked={row.getIsSelected()}
+                        onCheckedChange={(value) => row.toggleSelected(!!value)}
+                        aria-label="Select row"
+                    />
+                ),
+                enableHiding: false,
             },
-        },
-        {
-            header: t("LastBlockTime"),
-            accessorKey: "lastBlockTime",
-            accessorFn: (row) => row.block_timestamp,
-            cell: ({ row }) => {
-                const s = row.original
-                const date = new Date((s.block_timestamp || 0) * 1000)
-                return <span>{date.toISOString()}</span>
+            {
+                header: "IP",
+                accessorKey: "ip",
+                accessorFn: (row) => row.ip,
             },
-        },
-        {
-            id: "actions",
-            header: "Actions",
-            cell: ({ row }) => {
-                const s = row.original
-                return (
-                    <ActionButtonGroup
-                        className="flex gap-2"
-                        delete={{
-                            fn: deleteWAF,
-                            id: s.ip || "",
-                            mutate: mutate,
-                        }}
-                    >
-                        <></>
-                    </ActionButtonGroup>
-                )
+            {
+                header: t("BlockedRange"),
+                accessorKey: "blockedRange",
+                accessorFn: (row) => row.blocked_range,
+                cell: ({ row }) => {
+                    const s = row.original
+                    if (!s.blocked_range) return <span>{t("NotBlocked")}</span>
+                    // A range block (an IPv6 /48 or /32) also covers entries whose
+                    // own failures are over; unblocking the row alone keeps it blocked.
+                    return (
+                        <span className="flex items-center gap-2">
+                            {s.blocked_range}
+                            {isAdmin && s.blocked_range !== s.ip && (
+                                <UnblockRangeButton range={s.blocked_range} mutate={mutate} />
+                            )}
+                        </span>
+                    )
+                },
             },
-        },
-    ]
-
-    if (!isAdmin) {
+            {
+                header: t("BlockedUntil"),
+                accessorKey: "blockedUntil",
+                accessorFn: (row) => row.blocked_until,
+                cell: ({ row }) => {
+                    const until = row.original.blocked_until
+                    return <span>{until ? new Date(until * 1000).toISOString() : "-"}</span>
+                },
+            },
+            {
+                header: t("Count"),
+                accessorKey: "count",
+                accessorFn: (row) => row.count,
+            },
+            {
+                header: t("LastBlockReason"),
+                accessorKey: "lastBlockReason",
+                accessorFn: (row) => row.block_reason,
+                cell: ({ row }) => <span>{wafBlockReasons[row.original.block_reason] || ""}</span>,
+            },
+            {
+                header: t("BlockIdentifier"),
+                accessorKey: "BlockIdentifier",
+                accessorFn: (row) => {
+                    return wafBlockIdentifiers[row.block_identifier] || row.block_identifier
+                },
+            },
+            {
+                header: t("LastBlockTime"),
+                accessorKey: "lastBlockTime",
+                accessorFn: (row) => row.block_timestamp,
+                cell: ({ row }) => {
+                    const s = row.original
+                    const date = new Date((s.block_timestamp || 0) * 1000)
+                    return <span>{date.toISOString()}</span>
+                },
+            },
+            {
+                id: "actions",
+                header: "Actions",
+                cell: ({ row }) => {
+                    const s = row.original
+                    return (
+                        <ActionButtonGroup
+                            className="flex gap-2"
+                            delete={{
+                                fn: deleteWAF,
+                                id: s.ip || "",
+                                mutate: mutate,
+                            }}
+                        >
+                            <></>
+                        </ActionButtonGroup>
+                    )
+                },
+            },
+        ]
         // 非管理员隐藏操作列
-        columns = columns.filter((c) => c.id !== "actions")
-    }
+        return isAdmin ? allColumns : allColumns.filter((c) => c.id !== "actions")
+    }, [mutate, t, isAdmin])
 
     const dataCache = useMemo(() => {
         return data?.value ?? []
@@ -151,6 +225,9 @@ export default function WAFPage() {
         features: selectableTableFeatures,
         data: dataCache,
         columns,
+        // 行标识必须取业务主键：默认按数组下标，删除或翻页后勾选状态会落到
+        // 顶上来的另一条记录上，再次批量操作就会误删、误封。
+        getRowId: (row) => `${row.ip}|${row.block_identifier}`,
     })
 
     const selectedRows = table.getSelectedRowModel().rows
@@ -267,6 +344,7 @@ export default function WAFPage() {
                             fn: deleteWAF,
                             id: selectedRows.map((r) => r.original.ip || ""),
                             mutate: mutate,
+                            clearSelection: () => table.resetRowSelection(),
                         }}
                     >
                         <></>

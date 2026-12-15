@@ -1,3 +1,4 @@
+import { revokeServerSession } from "@/api/api"
 import { getProfile, login as loginRequest } from "@/api/user"
 import { clearMCPOAuthReturn, consumeMCPOAuthReturn } from "@/lib/mcp-oauth-navigation"
 import { AuthContextProps, LoginResult } from "@/types"
@@ -124,9 +125,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         }
     }, [navigate, setProfile])
 
-    const logout = useCallback(() => {
+    // 吊销请求在后端慢的时候要等几秒，用户可能会再点一次登出。
+    // 进行中的登出只做一遍：重复点击拿到的是同一个 promise，不会重复发请求；
+    // loggingOut 让界面在这段时间禁用登出入口并显示“正在退出”。
+    const logoutInProgress = useRef<Promise<void> | null>(null)
+    const [loggingOut, setLoggingOut] = useState(false)
+
+    const performLogout = useCallback(async () => {
+        const revoked = await revokeServerSession()
+        if (!revoked) {
+            // nz-jwt 可能是 HttpOnly，前端清不掉它：吊销失败时如果照常跳到登录页，
+            // 有效会话会留在浏览器里，刷新后又恢复登录。所以保留全部登录状态，
+            // 让用户重试。
+            toast.error(t("LogoutFailed"))
+            return
+        }
         clearMCPOAuthReturn()
         authEpoch.current++
+        // Non-HttpOnly cookies of older dashboards are still cleared here.
         document.cookie.split(";").forEach(function (c) {
             document.cookie = c
                 .replace(/^ +/, "")
@@ -135,7 +151,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         setProfile(undefined)
         setLoading(false)
         navigate("/dashboard/login", { replace: true })
-    }, [navigate, setProfile])
+    }, [navigate, setProfile, t])
+
+    const logout = useCallback(() => {
+        if (!logoutInProgress.current) {
+            setLoggingOut(true)
+            logoutInProgress.current = performLogout().finally(() => {
+                logoutInProgress.current = null
+                setLoggingOut(false)
+            })
+        }
+        return logoutInProgress.current
+    }, [performLogout])
 
     const value = useMemo(
         () => ({
@@ -145,8 +172,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             completePasskeyAuth,
             loginOauth2,
             logout,
+            loggingOut,
         }),
-        [profile, loading, login, completePasskeyAuth, loginOauth2, logout],
+        [profile, loading, login, completePasskeyAuth, loginOauth2, logout, loggingOut],
     )
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

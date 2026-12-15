@@ -8,5 +8,7 @@ export interface AuthContextProps {
     login: (username: string, password: string, totpCode?: string) => Promise<LoginResult>
     completePasskeyAuth: () => Promise<void>
     loginOauth2: () => void
-    logout: () => void
+    logout: () => void | Promise<void>
+    /** True while a logout request is in flight. */
+    loggingOut?: boolean
 }

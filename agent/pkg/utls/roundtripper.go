@@ -68,6 +68,9 @@ type pendingConnKey struct {
 	dest string
 }
 
+// tlsDialTimeout 限定“建立 TCP 连接 + 完成 TLS 握手”的总时长。
+var tlsDialTimeout = 20 * time.Second
+
 var (
 	errEAGAIN        = errors.New("incorrect ALPN negotiated, try again with another ALPN")
 	errEAGAINTooMany = errors.New("incorrect ALPN negotiated")
@@ -143,15 +146,19 @@ func (r *uTLSHTTPRoundTripperImpl) getConn(addr string, alpnIsH2 bool) net.Conn 
 }
 
 func (r *uTLSHTTPRoundTripperImpl) dialOrGetTLSWithExpectedALPN(ctx context.Context, addr string, expectedH2 bool) (net.Conn, error) {
+	// accessDialingConnection 只保护连接缓存（pendingConn），不能包住拨号和握手。
+	// 这把锁所有 HTTPS 探测共用：握手期间一直持锁的话，一个接受了 TCP 却不回
+	// ServerHello 的目标会让其余探测每轮都排在它后面等满握手超时，健康站点被拖成超时。
 	r.accessDialingConnection.Lock()
-	defer r.accessDialingConnection.Unlock()
-
 	if r.getShouldConnectWithH1(addr) == expectedH2 {
+		r.accessDialingConnection.Unlock()
 		return nil, errEAGAIN
 	}
 
 	//Get a cached connection if possible to reduce preflight connection closed without sending data
-	if gconn := r.getConn(addr, expectedH2); gconn != nil {
+	gconn := r.getConn(addr, expectedH2)
+	r.accessDialingConnection.Unlock()
+	if gconn != nil {
 		return gconn, nil
 	}
 
@@ -168,7 +175,9 @@ func (r *uTLSHTTPRoundTripperImpl) dialOrGetTLSWithExpectedALPN(ctx context.Cont
 		return conn, err
 	}
 
+	r.accessDialingConnection.Lock()
 	r.putConn(addr, protocolIsH2, conn)
+	r.accessDialingConnection.Unlock()
 
 	if protocolIsH2 {
 		r.clearShouldConnectWithH1(addr)
@@ -203,6 +212,11 @@ func (r *uTLSHTTPRoundTripperImpl) dialTLS(ctx context.Context, addr string) (*u
 		dialer = proxyDialer.(proxy.ContextDialer)
 	}
 
+	// 握手必须有期限：对端接受了 TCP 连接却不回 ServerHello 时，没有期限的握手
+	// 会让这次请求永远不返回。
+	ctx, cancel := context.WithTimeout(ctx, tlsDialTimeout)
+	defer cancel()
+
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -216,8 +230,10 @@ func (r *uTLSHTTPRoundTripperImpl) dialTLS(ctx context.Context, addr string) (*u
 		}
 	}
 
-	err = uconn.Handshake()
+	err = uconn.HandshakeContext(ctx)
 	if err != nil {
+		// 握手失败的连接必须关闭，否则每次失败的探测都泄漏一个文件描述符。
+		uconn.Close()
 		return nil, err
 	}
 	return uconn, nil

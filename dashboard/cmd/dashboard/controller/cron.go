@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jinzhu/copier"
+	"gorm.io/gorm"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/singleton"
@@ -72,6 +73,8 @@ func createCron(c *gin.Context) (uint64, error) {
 	if err := rejectImplicitCoverForLimitedPAT(c, cf.Cover, cf.Servers); err != nil {
 		return 0, err
 	}
+	// 受限 PAT 的 CoverAll 必须固化为写入时可达的服务器（GHSA-53gj-x4j5-53vc）。
+	cf.Cover, cf.Servers = pinCronCoverAllForLimitedPAT(c, cf.Cover, cf.Servers, getUid(c))
 
 	if err := assertOwnsNotificationGroup(c, cf.NotificationGroupID); err != nil {
 		return 0, err
@@ -157,7 +160,7 @@ func updateCron(c *gin.Context) (any, error) {
 
 	var cr model.Cron
 	if err := singleton.DB.First(&cr, id).Error; err != nil {
-		return nil, singleton.Localizer.ErrorT("task id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("task id %d does not exist", id))
 	}
 
 	if !cr.HasPermission(c) {
@@ -171,6 +174,8 @@ func updateCron(c *gin.Context) (any, error) {
 	if err := rejectImplicitCoverForLimitedPATWithOwner(c, cf.Cover, cf.Servers, cr.GetUserID()); err != nil {
 		return nil, err
 	}
+	// 受限 PAT 的 CoverAll 必须固化为写入时可达的服务器（GHSA-53gj-x4j5-53vc）。
+	cf.Cover, cf.Servers = pinCronCoverAllForLimitedPAT(c, cf.Cover, cf.Servers, cr.GetUserID())
 
 	if err := assertOwnsNotificationGroup(c, cf.NotificationGroupID); err != nil {
 		return nil, err
@@ -235,7 +240,7 @@ func manualTriggerCron(c *gin.Context) (any, error) {
 
 	cr, ok := singleton.CronShared.Get(id)
 	if !ok {
-		return nil, singleton.Localizer.ErrorT("task id %d does not exist", id)
+		return nil, missingResourceError(c, singleton.Localizer.ErrorT("task id %d does not exist", id))
 	}
 
 	if !cr.HasPermission(c) {
@@ -288,10 +293,19 @@ func batchDeleteCron(c *gin.Context) (any, error) {
 		}
 	}
 
-	if err := singleton.DB.Unscoped().Delete(&model.Cron{}, "id in (?)", cr).Error; err != nil {
+	// Only the caller's rows: see deletableRowIDs.
+	var deleted []uint64
+	err := singleton.DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		if deleted, err = deletableRowIDs(tx, c, &model.Cron{}, cr); err != nil || len(deleted) == 0 {
+			return err
+		}
+		return tx.Unscoped().Delete(&model.Cron{}, "id in (?)", deleted).Error
+	})
+	if err != nil {
 		return nil, newGormError("%v", err)
 	}
 
-	singleton.CronShared.Delete(cr)
+	singleton.CronShared.Delete(deleted)
 	return nil, nil
 }

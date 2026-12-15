@@ -321,7 +321,7 @@ func NewServiceSentinel(serviceSentinelDispatchBus chan<- *model.Service) (*Serv
 	}
 
 	// 每周日凌晨 4:00 执行系统存储维护
-	_, err = CronShared.AddFunc("0 0 4 * * 0", PerformMaintenance)
+	_, err = CronShared.AddFunc("0 0 4 * * 0", func() { _ = PerformMaintenance() })
 	if err != nil {
 		log.Printf("NEZHA>> Warning: failed to schedule maintenance task: %v", err)
 	}
@@ -360,6 +360,13 @@ func (ss *ServiceSentinel) refreshMonthlyServiceStatus() {
 // Dispatch 将传入的 ReportData 传给 服务状态汇报管道
 func (ss *ServiceSentinel) Dispatch(r ReportData) {
 	ss.serviceReportChannel <- r
+}
+
+// NewServiceSentinelForReportCapture returns a sentinel that only accepts
+// Dispatch and hands every report to reports. Tests in other packages use it
+// to observe what the RPC layer forwards.
+func NewServiceSentinelForReportCapture(reports chan ReportData) *ServiceSentinel {
+	return &ServiceSentinel{serviceReportChannel: reports}
 }
 
 // sortServices 按 DisplayIndex 降序、ID 升序排列服务列表
@@ -857,7 +864,7 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 	}
 	cs = currentService
 
-	if mh.Type == model.TaskTypeTCPPing || mh.Type == model.TaskTypeICMPPing {
+	if model.IsPingMonitorType(mh.Type) {
 		// TCP/ICMP Ping 使用平均值计算后再写入
 		serviceTcpMap, ok := ss.serviceResponsePing[mh.GetId()]
 		if !ok {
@@ -891,6 +898,8 @@ func (ss *ServiceSentinel) processReport(r ReportData, serverShared *ServerClass
 					AvgDelay:  ts.ping,
 					Data:      mh.Data,
 					ServerID:  r.Reporter,
+					Up:        uint64(ts.successCount),
+					Down:      uint64(ts.count - ts.successCount),
 				})
 			}
 			ts.count = 0
@@ -1112,7 +1121,13 @@ func notifyCheck(r *ReportData, m map[uint64]*model.Server,
 	isNeedSendNotification := ss.Notify && (lastStatus != 0 || stateCode == StatusDown)
 	if isNeedSendNotification && reporterServer != nil {
 		notificationGroupID := ss.NotificationGroupID
-		notificationMsg := Localizer.Tf("[%s] %s Reporter: %s, Error: %s", StatusCodeToString(stateCode), ss.Name, reporterServer.Name, mh.Data)
+		status := StatusCodeToString(stateCode)
+		var notificationMsg string
+		if mh.Data == "" {
+			notificationMsg = Localizer.Tf("[%s] %s Reporter: %s", status, ss.Name, reporterServer.Name)
+		} else {
+			notificationMsg = Localizer.Tf("[%s] %s Reporter: %s, Error: %s", status, ss.Name, reporterServer.Name, mh.Data)
+		}
 		muteLabel := fmt.Sprintf("%s:%d:%d", NotificationMuteLabel.ServiceStateChanged(mh.GetId()), stateCode, stateEpoch)
 
 		NotificationShared.SendServiceState(mh.GetId(), notificationGroupID, notificationMsg, muteLabel)

@@ -31,6 +31,7 @@ import TransferPage from "./routes/transfer"
 import WAFPage from "./routes/waf"
 import ApiTokensPage from "./routes/api-tokens"
 import FrontendsPage from "./routes/frontends"
+import DatabasePage from "./routes/database"
 import MCPOAuthAuthorizePage from "./routes/mcp-oauth-authorize"
 import MCPOAuthManagementPage from "./routes/mcp-oauth-management"
 
@@ -166,6 +167,14 @@ const router = createBrowserRouter([
             {
                 path: "/dashboard/settings/frontends",
                 element: <FrontendsPage />,
+            },
+            {
+                path: "/dashboard/settings/backup",
+                element: <Navigate to="/dashboard/migration" replace />,
+            },
+            {
+                path: "/dashboard/settings/database",
+                element: <DatabasePage />,
             },
             {
                 path: "/dashboard/settings/user",
