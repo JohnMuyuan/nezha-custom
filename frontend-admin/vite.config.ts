@@ -1,8 +1,16 @@
 import react from "@vitejs/plugin-react"
-import path from "path"
+import fs from "node:fs"
+import path from "node:path"
 import { defineConfig } from "vite"
 
+// Canonicalize drive-letter casing on Windows: Vite 8 (Rolldown) treats a
+// lowercase-drive cwd (d:/...) and uppercase realpath/alias (D:/...) as
+// distinct modules, duplicating React contexts (e.g. AuthContext) between
+// relative and @/ imports.
+const rootDir = fs.realpathSync.native(import.meta.dirname)
+
 export default defineConfig({
+    root: rootDir,
     base: "/dashboard",
     plugins: [react()],
     server: {
@@ -31,7 +39,7 @@ export default defineConfig({
     },
     resolve: {
         alias: {
-            "@": path.resolve(__dirname, "./src"),
+            "@": path.resolve(rootDir, "./src"),
         },
     },
     build: {
