@@ -24,7 +24,7 @@ export const NzNavigationMenuLink = ({
                 aria-current={active ? "page" : undefined}
                 className={cn(
                     navigationMenuTriggerStyle(),
-                    "h-10 whitespace-nowrap px-2.5 text-[13px] hover:bg-inherit data-[active]:bg-inherit transition-colors text-foreground/65 data-[active]:font-semibold data-[active]:text-foreground hover:text-foreground/95",
+                    "h-10 whitespace-nowrap px-2 text-[13px] hover:bg-inherit data-[active]:bg-inherit transition-colors text-foreground/65 data-[active]:font-semibold data-[active]:text-foreground hover:text-foreground/95",
                     className,
                 )}
             />

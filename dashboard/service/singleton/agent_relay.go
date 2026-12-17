@@ -316,7 +316,7 @@ func (ar *AgentRelayClass) OnAgentReconnect(serverID uint64, rawIP string) {
 
 func (ar *AgentRelayClass) checkPendingRouteOnReconnect(serverID uint64, ip string) {
 	var route model.AgentRelayRoute
-	if err := DB.Where("server_id = ? AND status = ?", serverID, model.RelayRouteStatusPending).First(&route).Error; err != nil {
+	if res := DB.Where("server_id = ? AND status = ?", serverID, model.RelayRouteStatusPending).Limit(1).Find(&route); res.Error != nil || res.RowsAffected == 0 {
 		return
 	}
 

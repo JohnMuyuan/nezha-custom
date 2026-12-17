@@ -72,7 +72,7 @@ export default function Header() {
 
     return isDesktop ? (
         <header className="flex overflow-visible border-b-[1px] bg-muted px-4 pt-7 dark:bg-black/40">
-            <NavigationMenu className="relative mx-auto flex w-full max-w-6xl flex-col items-start">
+            <NavigationMenu className="relative mx-auto flex w-full max-w-7xl flex-col items-start">
                 {!disableAnimatedMan && (
                     <img
                         className={cn(
@@ -187,7 +187,7 @@ export default function Header() {
                 <div className="mt-4 ml-2 flex">
                     <Overview />
                 </div>
-                <div className="mt-4 flex w-full list-none items-center gap-0.5 overflow-x-auto pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden xl:w-[calc(100%-5.5rem)]">
+                <div className="mt-4 flex w-full list-none flex-wrap items-center gap-0.5 pb-px xl:w-[calc(100%-5.5rem)]">
                     {profile && (
                         <>
                             <NavigationMenuItem className="shrink-0">

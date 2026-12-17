@@ -43,7 +43,7 @@ export default function Root() {
             <section className="text-sm mx-auto h-full flex flex-col justify-between">
                 <div>
                     <Header />
-                    <div className="mx-auto max-w-6xl">
+                    <div className="mx-auto max-w-7xl">
                         <Outlet />
                     </div>
                 </div>
