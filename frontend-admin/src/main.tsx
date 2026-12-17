@@ -42,6 +42,7 @@ const ThemeCustomPage = lazy(() => import("./routes/theme-custom"))
 const AIOpsPage = lazy(() => import("./routes/ai-ops"))
 const MigrationPage = lazy(() => import("./routes/migration"))
 const ExpiryNotifyPage = lazy(() => import("./routes/expiry-notify"))
+const AgentRelayPage = lazy(() => import("./routes/agent-relay"))
 
 const router = createBrowserRouter([
     {
@@ -225,6 +226,14 @@ const router = createBrowserRouter([
                 element: (
                     <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载备份与搬家中心...</div>}>
                         <MigrationPage />
+                    </Suspense>
+                ),
+            },
+            {
+                path: "/dashboard/relay",
+                element: (
+                    <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载中转路由管理...</div>}>
+                        <AgentRelayPage />
                     </Suspense>
                 ),
             },

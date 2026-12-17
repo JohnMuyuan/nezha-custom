@@ -282,6 +282,17 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	agentUpgradeGroup.POST("/run", adminHandler(startBatchAgentUpgrade))
 	agentUpgradeGroup.GET("/jobs/:id", adminHandler(getAgentUpgradeJob))
 
+	agentRelayGroup := auth.Group("/agent-relay", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
+	agentRelayGroup.GET("/overview", adminHandler(getAgentRelayOverview))
+	agentRelayGroup.POST("/nodes", adminHandler(upsertAgentRelayNode))
+	agentRelayGroup.POST("/nodes/:id/deploy", adminHandler(deployAgentRelayNode))
+	agentRelayGroup.POST("/nodes/:id/check", adminHandler(checkAgentRelayNode))
+	agentRelayGroup.POST("/nodes/:id/stop", adminHandler(stopAgentRelayNode))
+	agentRelayGroup.DELETE("/nodes/:id", adminHandler(deleteAgentRelayNode))
+	agentRelayGroup.POST("/routes/:server_id", adminHandler(applyAgentRelayRoute))
+	agentRelayGroup.DELETE("/routes/:server_id", adminHandler(deleteAgentRelayRoute))
+	agentRelayGroup.GET("/routes/:server_id/manual-script", adminHandler(getAgentRelayManualScript))
+
 	registerFrontendRoutes(auth)
 
 	r.NoRoute(fallbackToFrontend(frontendDist))
@@ -571,6 +582,7 @@ func fallbackToFrontend(frontendDist fs.FS) func(*gin.Context) {
 		regexp.MustCompile(`^/dashboard/ai-ops$`),
 		regexp.MustCompile(`^/dashboard/migration$`),
 		regexp.MustCompile(`^/dashboard/expiry-notify$`),
+		regexp.MustCompile(`^/dashboard/relay$`),
 	}
 
 	getFallbackStatusCode := func(path string) int {

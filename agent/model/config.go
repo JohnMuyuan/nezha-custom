@@ -26,6 +26,10 @@ type AgentConfig struct {
 	ClientSecret string `koanf:"client_secret" json:"client_secret"` // 客户端密钥
 	UUID         string `koanf:"uuid" json:"uuid"`
 
+	FallbackServer      string `koanf:"fallback_server" json:"fallback_server,omitempty"`
+	FallbackTLS         bool   `koanf:"fallback_tls" json:"fallback_tls,omitempty"`
+	FallbackInsecureTLS bool   `koanf:"fallback_insecure_tls" json:"fallback_insecure_tls,omitempty"`
+
 	HardDrivePartitionAllowlist []string        `koanf:"hard_drive_partition_allowlist" json:"hard_drive_partition_allowlist,omitempty"`
 	NICAllowlist                map[string]bool `koanf:"nic_allowlist" json:"nic_allowlist,omitempty"`
 	DNS                         []string        `koanf:"dns" json:"dns,omitempty"`
@@ -153,6 +157,7 @@ func ValidateConfig(c *AgentConfig, isRemoteEdit bool) error {
 	if c.Server == "" {
 		return errors.New("server address should not be empty")
 	}
+	c.FallbackServer = strings.TrimSpace(c.FallbackServer)
 
 	if c.ClientSecret == "" {
 		return errors.New("client_secret must be specified")

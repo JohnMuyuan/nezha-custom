@@ -186,6 +186,26 @@ func main() {
 		},
 		Commands: []*cli.Command{
 			{
+				Name:  "relay",
+				Usage: "运行独立 TCP+UDP / TLS 中转转发服务",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "listen", Aliases: []string{"l"}, Required: true, Usage: "监听地址，例如 :20070"},
+					&cli.StringFlag{Name: "upstream", Aliases: []string{"u"}, Required: true, Usage: "上游面板地址，例如 154.16.27.244:20070"},
+					&cli.StringFlag{Name: "mode", Aliases: []string{"m"}, Value: relayModeTCPUDP, Usage: "转发模式: tcp+udp 或 tls"},
+					&cli.StringFlag{Name: "cert-dir", Value: defaultRelayCertDir, Usage: "TLS 模式自签证书目录"},
+					&cli.IntFlag{Name: "max-conns", Value: defaultRelayMaxConns, Usage: "最大并发 TCP 连接数"},
+				},
+				Action: func(c *cli.Context) error {
+					return runRelayCommand(relayConfig{
+						Listen:   c.String("listen"),
+						Upstream: c.String("upstream"),
+						Mode:     c.String("mode"),
+						CertDir:  c.String("cert-dir"),
+						MaxConns: c.Int("max-conns"),
+					})
+				},
+			},
+			{
 				// Offline diagnostic used by release pipelines to verify the
 				// injected self-update repository; see self_update_source.go.
 				Name:   "update-repo",
@@ -278,11 +298,36 @@ func run() {
 		println("Try to reconnect ...")
 	}
 
+	var consecutivePrimaryFailures int
+	var lastPrimaryServer string
+
 	for {
 		connectionConfig := loadConnectionConfigTuple()
+		if connectionConfig.Server != lastPrimaryServer {
+			lastPrimaryServer = connectionConfig.Server
+			consecutivePrimaryFailures = 0
+		}
+		useFallback := false
+		if consecutivePrimaryFailures >= fallbackPrimaryFailureThreshold {
+			if fb, ok := connectionConfig.withFallback(loadRuntimeConfig()); ok {
+				printf("主地址 %s 连续失败 %d 次，尝试切换至备用地址 %s", connectionConfig.Server, consecutivePrimaryFailures, fb.Server)
+				connectionConfig = fb
+				useFallback = true
+				consecutivePrimaryFailures = 0
+			}
+		}
+		if useFallback {
+			setActiveServerOverride(connectionConfig.Server)
+		} else {
+			setActiveServerOverride("")
+		}
+
 		conn, err = grpc.NewClient(connectionConfig.Server, connectionConfig.dialOptions()...)
 		if err != nil {
 			printf("与面板建立连接失败: %v", err)
+			if !useFallback {
+				consecutivePrimaryFailures++
+			}
 			retry()
 			continue
 		}
@@ -304,6 +349,9 @@ func run() {
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
 			cancel()
+			if !useFallback {
+				consecutivePrimaryFailures++
+			}
 			reconnectSession(err)
 			continue
 		}
@@ -317,6 +365,9 @@ func run() {
 		tasks, err := client.RequestTask(session.requestTaskContext)
 		if err != nil {
 			printf("请求任务失败: %v", err)
+			if !useFallback {
+				consecutivePrimaryFailures++
+			}
 			reconnectSession(err)
 			continue
 		}
@@ -326,9 +377,13 @@ func run() {
 		reportSession, err := openReportState(session, client)
 		if err != nil {
 			printf("上报状态信息失败: %v", err)
+			if !useFallback {
+				consecutivePrimaryFailures++
+			}
 			reconnectSession(err)
 			continue
 		}
+		consecutivePrimaryFailures = 0
 		session.startDaemon(func() { reportStateDaemon(reportSession, session.signalExit) })
 
 		shutdownCause := error(context.Canceled)

@@ -299,6 +299,19 @@ export default function Header() {
                                             </Link>
                                         </NzNavigationMenuLink>
                                     </NavigationMenuItem>
+                                    <NavigationMenuItem className="shrink-0">
+                                        <NzNavigationMenuLink
+                                            asChild
+                                            active={location.pathname === "/dashboard/relay"}
+                                        >
+                                            <Link
+                                                to="/dashboard/relay"
+                                                className="font-semibold"
+                                            >
+                                                🔀 中转路由
+                                            </Link>
+                                        </NzNavigationMenuLink>
+                                    </NavigationMenuItem>
                                 </>
                             )}
                         </>
@@ -362,6 +375,15 @@ export default function Header() {
                                             }}
                                         >
                                             🧳 备份与搬家
+                                        </Link>
+                                        <Link
+                                            to="/dashboard/relay"
+                                            className="py-1 text-sm font-semibold"
+                                            onClick={() => {
+                                                setOpen(false)
+                                            }}
+                                        >
+                                            🔀 中转路由
                                         </Link>
                                     </>
                                 )}

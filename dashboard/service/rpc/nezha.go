@@ -171,6 +171,11 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 		return nil
 	}
 	defer clearRequestTaskStream(clientID, server, stream)
+	connectingIP, _ := stream.Context().Value(model.CtxKeyConnectingIP{}).(string)
+	if singleton.AgentRelayShared != nil {
+		relayConnToken := singleton.AgentRelayShared.RecordConnectingIP(clientID, connectingIP)
+		defer singleton.AgentRelayShared.ClearConnectingIP(clientID, relayConnToken)
+	}
 	// If a transfer is mid-flight for this server, the agent has just brought
 	// up a fresh bidi stream — this is the moment to (re)deliver the
 	// ApplyConfig task carrying the new owner's AgentSecret. Pushes from
@@ -178,6 +183,9 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 	// re-delivery point that closes the offline-during-transfer gap.
 	if singleton.ServerTransferShared != nil {
 		singleton.ServerTransferShared.OnAgentReconnect(clientID)
+	}
+	if singleton.AgentRelayShared != nil {
+		singleton.AgentRelayShared.OnAgentReconnect(clientID, connectingIP)
 	}
 	// Returning the handler cancels the real gRPC stream and wakes a blocked Send.
 	// A single receiver allows the handler to observe send-side failure while Recv waits.

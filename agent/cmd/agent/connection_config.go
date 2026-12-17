@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/tls"
 	"log"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nezhahq/agent/model"
@@ -29,6 +31,45 @@ func loadConnectionConfigTuple() connectionConfigTuple {
 		InsecureTLS: config.InsecureTLS,
 		Auth:        model.NewAuthHandler(config.ClientSecret, config.UUID, config.TLS),
 	}
+}
+
+const fallbackPrimaryFailureThreshold = 3
+
+var activeServerOverride atomic.Pointer[string]
+
+func setActiveServerOverride(addr string) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		activeServerOverride.Store(nil)
+		return
+	}
+	activeServerOverride.Store(&addr)
+}
+
+func activeServerAddress(cfg *model.AgentConfig) string {
+	if override := activeServerOverride.Load(); override != nil && *override != "" {
+		return *override
+	}
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Server)
+}
+
+func (c connectionConfigTuple) withFallback(cfg *model.AgentConfig) (connectionConfigTuple, bool) {
+	if cfg == nil {
+		return connectionConfigTuple{}, false
+	}
+	fb := strings.TrimSpace(cfg.FallbackServer)
+	if fb == "" || fb == strings.TrimSpace(c.Server) {
+		return connectionConfigTuple{}, false
+	}
+	return connectionConfigTuple{
+		Server:      fb,
+		TLS:         cfg.FallbackTLS,
+		InsecureTLS: cfg.FallbackInsecureTLS,
+		Auth:        model.NewAuthHandler(cfg.ClientSecret, cfg.UUID, cfg.FallbackTLS),
+	}, true
 }
 
 func (c connectionConfigTuple) dialOptions() []grpc.DialOption {
