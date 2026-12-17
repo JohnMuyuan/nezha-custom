@@ -212,8 +212,13 @@ export function AgentUpgradeDialog({ servers, selectedIds, onComplete }: AgentUp
                 setJob(latest)
                 if (latest.done) {
                     const updated = latest.results.filter((r) => r.status === "updated").length
+                    const dispatched = latest.results.filter((r) => r.status === "dispatched").length
                     const failed = latest.results.filter((r) => r.status === "failed").length
-                    toast.success(`批量更新完成：成功 ${updated} 台，失败 ${failed} 台`)
+                    toast.success(
+                        dispatched > 0
+                            ? `批量更新完成：成功 ${updated} 台，待重启确认 ${dispatched} 台，失败 ${failed} 台`
+                            : `批量更新完成：成功 ${updated} 台，失败 ${failed} 台`,
+                    )
                     onComplete?.()
                 }
             } catch (e: unknown) {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -514,38 +515,45 @@ if [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
 fi
 DIR="$(dirname "$BIN")"
 [ -d "$DIR" ] || { echo "ERR:missing dir $DIR"; exit 1; }
-TMP="$DIR/.nezha-agent.upgrade.$$"
-trap 'rm -f "$TMP"' EXIT
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --connect-timeout 15 --max-time 180 "$URL" -o "$TMP"
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -T 180 -O "$TMP" "$URL"
+command -v sha256sum >/dev/null 2>&1 || { echo "ERR:sha256sum not found"; exit 1; }
+TMP=""
+READY=""
+trap 'rm -f "$TMP" "$READY"' EXIT
+if [ -f "$BIN" ] && [ "$(sha256sum "$BIN" 2>/dev/null | awk '{print $1}')" = "$SHA" ]; then
+  chmod 0755 "$BIN"
+  NEW_VER="$("$BIN" -v 2>&1 | head -n 1 || true)"
+  [ -n "$NEW_VER" ] || { echo "ERR:staged binary failed -v check"; exit 1; }
 else
-  echo "ERR:neither curl nor wget found"; exit 1
-fi
-if command -v sha256sum >/dev/null 2>&1; then
+  TMP="$DIR/.nezha-agent.upgrade.$$"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --connect-timeout 15 --max-time 180 "$URL" -o "$TMP"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 180 -O "$TMP" "$URL"
+  else
+    echo "ERR:neither curl nor wget found"; exit 1
+  fi
   GOT="$(sha256sum "$TMP" | awk '{print $1}')"
-else
-  echo "ERR:sha256sum not found"; exit 1
+  if [ "$GOT" != "$SHA" ]; then
+    echo "ERR:sha256 mismatch got=$GOT want=$SHA"; exit 1
+  fi
+  chmod 0755 "$TMP"
+  NEW_VER="$("$TMP" -v 2>&1 | head -n 1 || true)"
+  [ -n "$NEW_VER" ] || { echo "ERR:new binary failed -v check"; exit 1; }
+  if [ -f "$BIN" ]; then
+    cp -af "$BIN" "$BIN.bak" 2>/dev/null || cp -f "$BIN" "$BIN.bak"
+  fi
+  mv -f "$TMP" "$BIN"
+  TMP=""
 fi
-if [ "$GOT" != "$SHA" ]; then
-  echo "ERR:sha256 mismatch got=$GOT want=$SHA"; exit 1
-fi
-chmod 0755 "$TMP"
-NEW_VER="$("$TMP" -v 2>&1 | head -n 1 || true)"
-[ -n "$NEW_VER" ] || { echo "ERR:new binary failed -v check"; exit 1; }
-if [ -f "$BIN" ]; then
-  cp -af "$BIN" "$BIN.bak" 2>/dev/null || cp -f "$BIN" "$BIN.bak"
-fi
-mv -f "$TMP" "$BIN"
-trap - EXIT
 RESTART_SH='
 trap "" HUP
+trap "exit 0" TERM
+touch "$1"
+BIN="$2"
+OLD_PID="$3"
 sleep 1
-BIN="$1"
-OLD_PID="$2"
 do_restart() {
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files nezha-agent.service >/dev/null 2>&1 && systemctl list-unit-files nezha-agent.service 2>/dev/null | grep -q nezha-agent.service; then
+  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files nezha-agent.service 2>/dev/null | grep -q nezha-agent.service; then
     systemctl --no-block restart nezha-agent && return 0
   fi
   if command -v rc-service >/dev/null 2>&1 && [ -x /etc/init.d/nezha-agent ]; then
@@ -565,13 +573,26 @@ if ! do_restart; then
   do_restart || true
 fi
 '
+READY="$DIR/.nezha-agent.ready.$$"
+rm -f "$READY"
 if command -v setsid >/dev/null 2>&1; then
-  setsid sh -c "$RESTART_SH" _ "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
-elif command -v nohup >/dev/null 2>&1; then
-  nohup sh -c "$RESTART_SH" _ "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
+  setsid sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
+  i=0
+  while [ ! -f "$READY" ] && [ "$i" -lt 40 ]; do
+    sleep 0.05 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  rm -f "$READY"
+  READY=""
+elif command -v systemd-run >/dev/null 2>&1; then
+  systemd-run --no-block --on-active=1s systemctl restart nezha-agent >/dev/null 2>&1 || true
+  READY=""
 else
-  (sh -c "$RESTART_SH" _ "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &)
+  nohup sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
+  sleep 1
+  READY=""
 fi
+trap - EXIT
 echo "UPGRADE_STAGED|$BIN|$NEW_VER"
 `, downloadURL, expectedSHA256), nil
 }
@@ -838,6 +859,7 @@ func upgradeSingleServer(job *AgentUpgradeJob, idx int, serverID uint64, release
 		if msg == "" {
 			msg = "升级脚本执行失败（请确认未开启 disable_command_execute）"
 		}
+		log.Printf("NEZHA>> agent-upgrade server=%d (%s) status=failed: %s", serverID, srv.Name, msg)
 		updateUpgradeJobRow(job, idx, func(r *AgentUpgradeServerResult) {
 			r.Status = "failed"
 			r.Message = msg
@@ -869,6 +891,7 @@ func upgradeSingleServer(job *AgentUpgradeJob, idx int, serverID uint64, release
 			}
 		}
 	}
+	log.Printf("NEZHA>> agent-upgrade server=%d (%s) status=dispatched (verify timeout after %s)", serverID, srv.Name, agentUpgradeVerifyTimeout)
 	updateUpgradeJobRow(job, idx, func(r *AgentUpgradeServerResult) {
 		r.Status = "dispatched"
 		r.Message = "新版本已写入并触发重启，请稍后刷新确认"

@@ -19,6 +19,8 @@ func TestBuildAgentUpgradeScriptAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, script, "systemctl --no-block restart nezha-agent")
 	require.Contains(t, script, "rc-service nezha-agent restart")
+	require.Contains(t, script, `touch "$1"`)
+	require.Contains(t, script, ".nezha-agent.ready.")
 	require.Contains(t, script, "UPGRADE_STAGED|")
 
 	// Reject shell injection in URL or malformed SHA.
