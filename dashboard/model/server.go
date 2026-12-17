@@ -56,10 +56,12 @@ type Server struct {
 	DDNSProfiles        []uint64            `gorm:"-" json:"ddns_profiles,omitempty" validate:"optional"` // DDNS配置
 	OverrideDDNSDomains map[uint64][]string `gorm:"-" json:"override_ddns_domains,omitempty" validate:"optional"`
 
-	Host       *Host      `gorm:"-" json:"host,omitempty"`
-	State      *HostState `gorm:"-" json:"state,omitempty"`
-	GeoIP      *GeoIP     `gorm:"-" json:"geoip,omitempty"`
-	LastActive time.Time  `gorm:"-" json:"last_active,omitempty"`
+	Host             *Host      `gorm:"-" json:"host,omitempty"`
+	State            *HostState `gorm:"-" json:"state,omitempty"`
+	GeoIP            *GeoIP     `gorm:"-" json:"geoip,omitempty"`
+	LastActive       time.Time  `gorm:"-" json:"last_active,omitempty"`
+	LastUDPHeartbeat time.Time  `gorm:"-" json:"last_udp_heartbeat,omitempty"`
+	UDPOnly          bool       `gorm:"-" json:"udp_only,omitempty"`
 
 	// taskStream MUST be accessed only via SetTaskStream / GetTaskStream. Direct
 	// field access from outside this file races with the gRPC RequestTask
@@ -121,7 +123,8 @@ type serverRuntimeHolder struct {
 	generation uint64
 	state      *HostState
 	host       *Host
-	lastActive time.Time
+	lastActive       time.Time
+	lastUDPHeartbeat time.Time
 	// reporting is true once a state stream has delivered a report and turns
 	// false when that stream ends, is revoked or the Agent restarts. A newly
 	// attached stream does not set it before its first accepted report.
@@ -457,6 +460,11 @@ func (s *Server) ClearStateStreamIfCurrent(lease StateStreamLease) bool {
 	return lease.clear(s, nil)
 }
 
+// UDPHeartbeatAliveWindow bounds how long a signed UDP heartbeat keeps a server
+// marked alive when the primary TCP gRPC stream is temporarily unavailable.
+// Agents transmit UDP heartbeats every 10s, so 45s tolerates 4 lost packets.
+const UDPHeartbeatAliveWindow = 45 * time.Second
+
 // RuntimeSnapshot is a deep copy of the mutable runtime state.
 type RuntimeSnapshot struct {
 	State *HostState
@@ -465,6 +473,10 @@ type RuntimeSnapshot struct {
 	// state stream ends so offline servers can still show when they last
 	// reported; use Reporting to tell whether that time is from a live stream.
 	LastActive time.Time
+	// LastUDPHeartbeat is the time of the last verified HMAC-signed UDP
+	// heartbeat packet. It tracks liveness independently of the TCP gRPC stream
+	// so metric freshness checks never mistake stale HostState for live data.
+	LastUDPHeartbeat time.Time
 	// Reporting reports whether LastActive comes from a state stream that is
 	// still live: it turns false as soon as the stream ends or is revoked (or
 	// the Agent restarts), and a reconnecting stream only sets it again with
@@ -478,6 +490,40 @@ type RuntimeSnapshot struct {
 	// Revision orders persisted snapshots of this runtime state; it is zero
 	// until host, state, country or transfer snapshots change after startup.
 	Revision uint64
+}
+
+// IsUDPAlive reports whether a verified UDP heartbeat arrived within UDPHeartbeatAliveWindow.
+func (r RuntimeSnapshot) IsUDPAlive(now time.Time) bool {
+	if r.LastUDPHeartbeat.IsZero() {
+		return false
+	}
+	age := now.Sub(r.LastUDPHeartbeat)
+	return age <= UDPHeartbeatAliveWindow && age >= -time.Minute
+}
+
+// EffectiveLastActive returns the latest liveness timestamp across the primary
+// TCP state stream and an active UDP heartbeat fallback.
+func (r RuntimeSnapshot) EffectiveLastActive(now time.Time) time.Time {
+	if r.IsUDPAlive(now) && r.LastUDPHeartbeat.After(r.LastActive) {
+		return r.LastUDPHeartbeat
+	}
+	return r.LastActive
+}
+
+// RecordUDPHeartbeat updates the server's UDP liveness timestamp without
+// mutating TCP stream state, Reporting, or snapshot revision.
+func (s *Server) RecordUDPHeartbeat(at time.Time) bool {
+	if s == nil || at.IsZero() {
+		return false
+	}
+	holder := s.RuntimeHandle().holder
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if !at.After(holder.lastUDPHeartbeat) {
+		return false
+	}
+	holder.lastUDPHeartbeat = at
+	return true
 }
 
 func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
@@ -502,7 +548,7 @@ func (s *Server) RuntimeSnapshot() RuntimeSnapshot {
 			holder.host = cloneHost(s.Host)
 		}
 	}
-	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut, CountryCode: holder.countryCode, Revision: holder.revision}
+	return RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, LastUDPHeartbeat: holder.lastUDPHeartbeat, Reporting: holder.reporting, ReportSequence: holder.reportSequence, PrevTransferInSnapshot: holder.prevIn, PrevTransferOutSnapshot: holder.prevOut, CountryCode: holder.countryCode, Revision: holder.revision}
 }
 
 func (s *Server) SetTransferSnapshots(inbound, outbound uint64) bool {
@@ -574,7 +620,7 @@ func (s *Server) PeekTransferAdvance() (TransferAdvance, RuntimeSnapshot, bool) 
 	inbound, outbound := holder.state.NetInTransfer, holder.state.NetOutTransfer
 	advance := TransferAdvance{In: inbound, Out: outbound, PrevIn: holder.prevIn, PrevOut: holder.prevOut,
 		DeltaIn: inbound - min(inbound, holder.prevIn), DeltaOut: outbound - min(outbound, holder.prevOut)}
-	runtime := RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, Reporting: holder.reporting,
+	runtime := RuntimeSnapshot{State: cloneHostState(holder.state), Host: cloneHost(holder.host), LastActive: holder.lastActive, LastUDPHeartbeat: holder.lastUDPHeartbeat, Reporting: holder.reporting,
 		ReportSequence: holder.reportSequence, PrevTransferInSnapshot: inbound, PrevTransferOutSnapshot: outbound, CountryCode: holder.countryCode, Revision: holder.revision}
 	return advance, runtime, true
 }
@@ -839,6 +885,7 @@ func (s *Server) RuntimeCopy(runtime RuntimeSnapshot) *Server {
 		State:                   runtime.State,
 		GeoIP:                   s.GeoIP,
 		LastActive:              runtime.LastActive,
+		LastUDPHeartbeat:        runtime.LastUDPHeartbeat,
 		ConfigCache:             s.ConfigCache,
 		PrevTransferInSnapshot:  runtime.PrevTransferInSnapshot,
 		PrevTransferOutSnapshot: runtime.PrevTransferOutSnapshot,

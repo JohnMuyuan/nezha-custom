@@ -255,7 +255,8 @@ func newLatencyOverviewServerShell(srv *model.Server, now time.Time) model.Laten
 	if srv.GeoIP != nil {
 		countryCode = srv.GeoIP.CountryCode
 	}
-	online := !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= latencyOverviewOnlineWindow
+	effectiveLastActive := runtime.EffectiveLastActive(now)
+	online := !effectiveLastActive.IsZero() && now.Sub(effectiveLastActive) <= latencyOverviewOnlineWindow
 	return model.LatencyOverviewServer{
 		ID:           srv.ID,
 		Name:         srv.Name,

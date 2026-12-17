@@ -1,6 +1,7 @@
 import { swrFetcher } from "@/api/api"
-import { deleteServer, forceUpdateServer } from "@/api/server"
+import { deleteServer } from "@/api/server"
 import { ActionButtonGroup } from "@/components/action-button-group"
+import { AgentUpgradeDialog } from "@/components/agent-upgrade-dialog"
 import { BatchMoveServerIcon } from "@/components/batch-move-server-icon"
 import { CopyButton } from "@/components/copy-button"
 import { HeaderButtonGroup } from "@/components/header-button-group"
@@ -29,7 +30,7 @@ import { IconButton } from "@/components/xui/icon-button"
 import { useServer } from "@/hooks/useServer"
 import { selectableTableFeatures } from "@/lib/table"
 import { joinIP } from "@/lib/utils"
-import { ModelServerTaskResponse, ModelServer as Server } from "@/types"
+import { ModelServer as Server } from "@/types"
 import { ColumnDef, flexRender, useTable } from "@tanstack/react-table"
 import { useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
@@ -155,6 +156,22 @@ export default function ServerPage() {
                 header: t("Version"),
                 accessorKey: "host.version",
                 accessorFn: (row) => row.host.version || t("Unknown"),
+                cell: ({ row }) => {
+                    const s = row.original
+                    return (
+                        <div className="flex flex-wrap items-center gap-1">
+                            <span>{s.host?.version || t("Unknown")}</span>
+                            {s.udp_only && (
+                                <span
+                                    className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                    title="TCP 控制通道暂时断开，当前由签名 UDP 心跳维持在线"
+                                >
+                                    UDP保活
+                                </span>
+                            )}
+                        </div>
+                    )
+                },
             },
             {
                 header: t("EnableDDNS"),
@@ -252,40 +269,11 @@ export default function ServerPage() {
                         clearSelection: () => table.resetRowSelection(),
                     }}
                 >
-                    <IconButton
-                        icon="update"
-                        onClick={async () => {
-                            const id = selectedRows.map((r) => r.original.id)
-                            if (id.length < 1) {
-                                toast(t("Error"), {
-                                    description: t("Results.SelectAtLeastOneServer"),
-                                })
-                                return
-                            }
-
-                            let resp: ModelServerTaskResponse = {}
-                            try {
-                                resp = await forceUpdateServer(id)
-                            } catch (e) {
-                                console.error(e)
-                                toast(t("Error"), {
-                                    description: t("Results.UnExpectedError"),
-                                })
-                                return
-                            }
-                            toast(t("Done"), {
-                                description:
-                                    t("Results.ForceUpdate") +
-                                    (resp.success?.length
-                                        ? t(`Success`) + ` [${resp.success.join(",")}]`
-                                        : "") +
-                                    (resp.failure?.length
-                                        ? t(`Failure`) + ` [${resp.failure.join(",")}]`
-                                        : "") +
-                                    (resp.offline?.length
-                                        ? t(`Offline`) + ` [${resp.offline.join(",")}]`
-                                        : ""),
-                            })
+                    <AgentUpgradeDialog
+                        servers={dataCache}
+                        selectedIds={selectedRows.map((r) => r.original.id)}
+                        onComplete={() => {
+                            void mutate()
                         }}
                     />
                     <BatchMoveServerIcon serverIds={selectedRows.map((r) => r.original.id)} />

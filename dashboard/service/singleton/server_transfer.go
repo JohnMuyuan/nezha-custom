@@ -582,6 +582,14 @@ func (c *ServerTransferClass) LookupServerByVerifiedHandshakeSecret(secret strin
 	return 0, false
 }
 
+// VerifiedHandshakeSecretForServer returns the active per-transfer handshake
+// secret recorded for serverID, or "" when the server uses its owner's secret.
+func (c *ServerTransferClass) VerifiedHandshakeSecretForServer(serverID uint64) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.verifiedHandshakes[serverID]
+}
+
 // TerminalRecoveryKind distinguishes which per-transfer secret matched
 // inside terminalSecretRecovery so auth can pick the right post-match
 // behaviour: forward → admit but do NOT promote (rollback delivery still

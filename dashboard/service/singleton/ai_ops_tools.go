@@ -151,6 +151,7 @@ type aiServerBrief struct {
 	ID          uint64  `json:"id"`
 	Name        string  `json:"name"`
 	Online      bool    `json:"online"`
+	UDPOnly     bool    `json:"udp_only,omitempty"`
 	Country     string  `json:"country,omitempty"`
 	IPv4        string  `json:"ipv4,omitempty"`
 	Platform    string  `json:"platform,omitempty"`
@@ -176,7 +177,8 @@ func isServerReportingOnline(lastActive, now time.Time) bool {
 
 func buildServerBrief(s *model.Server, now time.Time) aiServerBrief {
 	snap := s.RuntimeSnapshot()
-	online := isServerReportingOnline(snap.LastActive, now)
+	online := isServerReportingOnline(snap.EffectiveLastActive(now), now)
+	udpOnly := !snap.Reporting && snap.IsUDPAlive(now)
 
 	var country, ipv4, platform string
 	if s.GeoIP != nil {
@@ -212,6 +214,7 @@ func buildServerBrief(s *model.Server, now time.Time) aiServerBrief {
 		ID:          s.ID,
 		Name:        s.Name,
 		Online:      online,
+		UDPOnly:     udpOnly,
 		Country:     country,
 		IPv4:        ipv4,
 		Platform:    platform,

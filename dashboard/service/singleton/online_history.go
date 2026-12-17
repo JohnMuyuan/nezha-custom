@@ -405,7 +405,7 @@ func onlineServerLastActive(serverID uint64) (time.Time, bool) {
 	if !ok || server == nil {
 		return time.Time{}, false
 	}
-	lastActive := server.RuntimeSnapshot().LastActive
+	lastActive := server.RuntimeSnapshot().EffectiveLastActive(time.Now())
 	return lastActive, !lastActive.IsZero()
 }
 

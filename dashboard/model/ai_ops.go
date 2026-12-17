@@ -34,8 +34,10 @@ type AIOpsConfig struct {
 	MemThreshold           float64 `json:"mem_threshold"`             // 内存告警阈值 %（默认 90）
 	DiskThreshold          float64 `json:"disk_threshold"`            // 硬盘告警阈值 %（默认 88）
 	CooldownMin            int     `json:"cooldown_min"`              // 同机同类异常冷却分钟（默认 60）
-	OfflineThresholdMin    int     `json:"offline_threshold_min"`     // 离线告警宽限分钟（默认 5，减少线路抖动误报）
-	OfflineIgnoreServerIDs string  `json:"offline_ignore_server_ids"` // 逗号分隔的忽略离线告警服务器 ID（如 "37,12"）
+	OfflineThresholdMin        int     `json:"offline_threshold_min"`     // 离线告警宽限分钟（默认 5，减少线路抖动误报）
+	OfflineIgnoreServerIDs     string  `json:"offline_ignore_server_ids"` // 逗号分隔的忽略离线告警服务器 ID（如 "37,12"）
+	OnlineRecoveryNotify       bool    `json:"online_recovery_notify"`    // 离线告警后恢复上线时发送通知（默认 true）
+	OnlineRecoveryBootstrapped bool    `json:"-"`
 	AutoSelfHeal           bool    `json:"auto_self_heal"`            // 后台无人巡检时是否允许自动修复操作（默认 false=仅只读诊断）
 	NotificationGroupID    uint64  `json:"notification_group_id"`     // 诊断报告推送的通知分组 ID（0=不推通知组）
 
@@ -83,6 +85,7 @@ type AIOpsConfigView struct {
 	CooldownMin            int                 `json:"cooldown_min"`
 	OfflineThresholdMin    int                 `json:"offline_threshold_min"`
 	OfflineIgnoreServerIDs string              `json:"offline_ignore_server_ids"`
+	OnlineRecoveryNotify   bool                `json:"online_recovery_notify"`
 	AutoSelfHeal           bool                `json:"auto_self_heal"`
 	NotificationGroupID    uint64              `json:"notification_group_id"`
 	TelegramEnabled        bool                `json:"telegram_enabled"`
@@ -120,6 +123,7 @@ type AIOpsConfigUpdateForm struct {
 	CooldownMin            int     `json:"cooldown_min"`
 	OfflineThresholdMin    int     `json:"offline_threshold_min"`
 	OfflineIgnoreServerIDs string  `json:"offline_ignore_server_ids"`
+	OnlineRecoveryNotify   bool    `json:"online_recovery_notify"`
 	AutoSelfHeal           bool    `json:"auto_self_heal"`
 	NotificationGroupID    uint64  `json:"notification_group_id"`
 	TelegramEnabled        bool    `json:"telegram_enabled"`
@@ -185,6 +189,7 @@ func (c *AIOpsConfig) ToView() AIOpsConfigView {
 		CooldownMin:            c.CooldownMin,
 		OfflineThresholdMin:    c.OfflineThresholdMin,
 		OfflineIgnoreServerIDs: c.OfflineIgnoreServerIDs,
+		OnlineRecoveryNotify:   c.OnlineRecoveryNotify,
 		AutoSelfHeal:           c.AutoSelfHeal,
 		NotificationGroupID:    c.NotificationGroupID,
 		TelegramEnabled:        c.TelegramEnabled,

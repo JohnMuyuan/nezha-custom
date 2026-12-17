@@ -25,7 +25,7 @@ func credentialFreeRequestPath(path string) string {
 		return "[invalid request path]"
 	}
 	path = parsed.Path // Never log query values: JWT, OAuth codes and state can all appear here.
-	for _, prefix := range []string{"/mcp/download/", "/mcp/upload/"} {
+	for _, prefix := range []string{"/mcp/download/", "/mcp/upload/", "/agent-upgrade/download/"} {
 		if strings.HasPrefix(path, prefix) {
 			return prefix + "[redacted]"
 		}

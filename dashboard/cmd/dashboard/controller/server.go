@@ -29,6 +29,7 @@ import (
 // @Success 200 {object} model.CommonResponse[[]model.Server]
 // @Router /server [get]
 func listServer(c *gin.Context) ([]*model.Server, error) {
+	now := time.Now()
 	slist := singleton.ServerShared.GetSortedList()
 	ssl := make([]*model.Server, 0, len(slist))
 	for _, server := range slist {
@@ -36,7 +37,10 @@ func listServer(c *gin.Context) ([]*model.Server, error) {
 			continue
 		}
 		runtime := server.RuntimeSnapshot()
-		ssl = append(ssl, server.RuntimeCopy(runtime))
+		cp := server.RuntimeCopy(runtime)
+		cp.LastActive = runtime.EffectiveLastActive(now)
+		cp.UDPOnly = !runtime.Reporting && runtime.IsUDPAlive(now)
+		ssl = append(ssl, cp)
 	}
 	return ssl, nil
 }

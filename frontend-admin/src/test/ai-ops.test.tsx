@@ -54,6 +54,7 @@ vi.mock("swr", () => ({
                     cooldown_min: 60,
                     offline_threshold_min: 5,
                     offline_ignore_server_ids: "37",
+                    online_recovery_notify: true,
                     auto_self_heal: false,
                     notification_group_id: 0,
                     telegram_enabled: false,

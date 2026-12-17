@@ -82,6 +82,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	r.DELETE("/mcp", mcpOriginGuard(), mcpMethodNotAllowed)
 	r.GET("/mcp/download/:token", mcpOriginGuard(), transferDownloadHandler)
 	r.POST("/mcp/upload/:token", mcpOriginGuard(), transferUploadHandler)
+	r.GET("/agent-upgrade/download/:token", serveAgentUpgradeBinary)
 	registerAgentcompatRoutes(r)
 
 	// 所有 /api/v1 请求体统一限长：ShouldBindJSON 会完整读取请求体
@@ -275,6 +276,11 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	expiryGroup.POST("/test-email", adminHandler(testExpiryNotifyEmail))
 	expiryGroup.POST("/test-telegram", adminHandler(testExpiryNotifyTelegram))
 	expiryGroup.POST("/send-now", adminHandler(sendExpiryNotifyNow))
+
+	agentUpgradeGroup := auth.Group("/agent-upgrade", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
+	agentUpgradeGroup.GET("/latest", adminHandler(getLatestAgentUpgradeRelease))
+	agentUpgradeGroup.POST("/run", adminHandler(startBatchAgentUpgrade))
+	agentUpgradeGroup.GET("/jobs/:id", adminHandler(getAgentUpgradeJob))
 
 	registerFrontendRoutes(auth)
 

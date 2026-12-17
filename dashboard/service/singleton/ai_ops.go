@@ -46,12 +46,16 @@ type AIOpsClass struct {
 	sessionMu      sync.Mutex
 	activeSessions map[uint64]*activeChatRun
 
-	sentinelMu     sync.Mutex
-	lastTickAt     time.Time
-	anomalyStreak  map[string]int
-	cooldownUntil  map[string]time.Time
-	everSeenOnline map[uint64]time.Time
-	patrolRunning  atomic.Bool
+	sentinelMu       sync.Mutex
+	lastTickAt       time.Time
+	anomalyStreak    map[string]int
+	cooldownUntil    map[string]time.Time
+	everSeenOnline   map[uint64]time.Time
+	offlineAlertedAt map[uint64]time.Time
+	patrolRunning    atomic.Bool
+
+	// alertSender overrides pushDiagnosisAlert in tests when non-nil.
+	alertSender func(cfg model.AIOpsConfig, srv *model.Server, message string)
 
 	securityMu           sync.Mutex
 	lastSecuritySweepAt  time.Time
@@ -80,8 +84,10 @@ func defaultAIOpsConfig() model.AIOpsConfig {
 		MemThreshold:         90,
 		DiskThreshold:            88,
 		CooldownMin:              60,
-		OfflineThresholdMin:      5,
-		OfflineIgnoreServerIDs:   "",
+		OfflineThresholdMin:        5,
+		OfflineIgnoreServerIDs:     "",
+		OnlineRecoveryNotify:       true,
+		OnlineRecoveryBootstrapped: true,
 		AutoSelfHeal:             false,
 		TelegramEndpoint:     "https://api.telegram.org",
 		SecurityBootstrapped:     true,
@@ -101,7 +107,8 @@ func NewAIOpsClass() *AIOpsClass {
 		activeSessions:   make(map[uint64]*activeChatRun),
 		anomalyStreak:    make(map[string]int),
 		cooldownUntil:    make(map[string]time.Time),
-		everSeenOnline:   make(map[uint64]time.Time),
+		everSeenOnline:     make(map[uint64]time.Time),
+		offlineAlertedAt:   make(map[uint64]time.Time),
 		securityStates:     make(map[uint64]*serverSecurityState),
 		securityCooldown:   make(map[string]time.Time),
 		panelActivity:      make(map[uint64][]panelAdminActivity),
@@ -119,8 +126,57 @@ func NewAIOpsClass() *AIOpsClass {
 			"status":       "error",
 			"large_report": "面板重启中断了本次巡检。",
 		}).Error
+		ao.seedOfflineAlertedFromDB()
 	}
 	return ao
+}
+
+// seedOfflineAlertedFromDB restores servers whose most recent offline/recovery
+// incident within the past 7 days is still an unrecovered offline alert,
+// skipping servers whose persisted snapshot already shows activity after that
+// alert (so upgrading or restarting never emits spurious recovery notices).
+func (ao *AIOpsClass) seedOfflineAlertedFromDB() {
+	if DB == nil {
+		return
+	}
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	var rows []model.AIOpsIncident
+	if err := DB.Select("id, server_id, trigger_type, created_at").
+		Where("trigger_type IN ? AND created_at >= ?", []string{"offline", "recovery"}, cutoff).
+		Order("id DESC").
+		Find(&rows).Error; err != nil {
+		return
+	}
+	latest := make(map[uint64]model.AIOpsIncident)
+	for _, r := range rows {
+		if r.ServerID == 0 {
+			continue
+		}
+		if _, seen := latest[r.ServerID]; !seen {
+			latest[r.ServerID] = r
+		}
+	}
+	if len(latest) == 0 {
+		return
+	}
+	snapLastActive := make(map[uint64]time.Time)
+	var snaps []model.ServerSnapshot
+	if err := DB.Select("server_id, last_active").Find(&snaps).Error; err == nil {
+		for _, s := range snaps {
+			snapLastActive[s.ServerID] = s.LastActive
+		}
+	}
+	ao.sentinelMu.Lock()
+	defer ao.sentinelMu.Unlock()
+	for sid, inc := range latest {
+		if inc.TriggerType != "offline" {
+			continue
+		}
+		if la, ok := snapLastActive[sid]; ok && la.After(inc.CreatedAt) {
+			continue
+		}
+		ao.offlineAlertedAt[sid] = inc.CreatedAt
+	}
 }
 
 func (ao *AIOpsClass) loadConfigFromDB() {
@@ -184,6 +240,11 @@ func (ao *AIOpsClass) loadConfigFromDB() {
 	}
 	if row.ConnSpikeThreshold < 100 {
 		row.ConnSpikeThreshold = 1200
+	}
+	if !row.OnlineRecoveryBootstrapped {
+		row.OnlineRecoveryNotify = true
+		row.OnlineRecoveryBootstrapped = true
+		_ = DB.Save(&row).Error
 	}
 	ao.cfgMu.Lock()
 	ao.cfg = row
@@ -299,6 +360,11 @@ func (ao *AIOpsClass) ToggleServerOfflineIgnore(serverID uint64, ignore bool) (m
 	}
 	ao.cfg = next
 	ao.cfgMu.Unlock()
+	if ignore {
+		ao.sentinelMu.Lock()
+		delete(ao.offlineAlertedAt, serverID)
+		ao.sentinelMu.Unlock()
+	}
 	return ao.BuildConfigView(), nil
 }
 
@@ -351,6 +417,8 @@ func (ao *AIOpsClass) UpdateConfig(form model.AIOpsConfigUpdateForm) (model.AIOp
 		next.OfflineThresholdMin = 5
 	}
 	next.OfflineIgnoreServerIDs = normalizeServerIDCSV(form.OfflineIgnoreServerIDs)
+	next.OnlineRecoveryBootstrapped = true
+	next.OnlineRecoveryNotify = form.OnlineRecoveryNotify
 	next.AutoSelfHeal = form.AutoSelfHeal
 	next.NotificationGroupID = form.NotificationGroupID
 
@@ -886,7 +954,17 @@ func (ao *AIOpsClass) RunSentinelTick() {
 	cfg := ao.GetConfigSnapshot()
 	now := time.Now()
 
-	// Always record online servers so sudden-offline detection knows which servers were active
+	offlineIgnoreSet := parseServerIDSet(cfg.OfflineIgnoreServerIDs)
+	type recoveryNotice struct {
+		server  *model.Server
+		downFor time.Duration
+		country string
+		ipv4    string
+	}
+	var recoveries []recoveryNotice
+
+	// Always record online servers so sudden-offline detection knows which servers were active,
+	// and detect recoveries for servers that previously emitted an offline alert.
 	if ServerShared != nil {
 		ao.sentinelMu.Lock()
 		for _, srv := range ServerShared.Range {
@@ -894,11 +972,57 @@ func (ao *AIOpsClass) RunSentinelTick() {
 				continue
 			}
 			snap := srv.RuntimeSnapshot()
-			if isServerReportingOnline(snap.LastActive, now) {
+			if isServerReportingOnline(snap.EffectiveLastActive(now), now) {
 				ao.everSeenOnline[srv.ID] = now
+				if alertedAt, wasAlerted := ao.offlineAlertedAt[srv.ID]; wasAlerted {
+					delete(ao.offlineAlertedAt, srv.ID)
+					delete(ao.cooldownUntil, fmt.Sprintf("%d:offline", srv.ID))
+					if cfg.Enabled && cfg.OnlineRecoveryNotify {
+						if _, ignored := offlineIgnoreSet[srv.ID]; !ignored {
+							downFor := now.Sub(alertedAt).Round(time.Second)
+							if downFor < 0 {
+								downFor = 0
+							}
+							var country, ipv4 string
+							if srv.GeoIP != nil {
+								country = strings.ToUpper(srv.GeoIP.CountryCode)
+								ipv4 = srv.GeoIP.IP.IPv4Addr
+							}
+							recoveries = append(recoveries, recoveryNotice{
+								server:  srv,
+								downFor: downFor,
+								country: country,
+								ipv4:    ipv4,
+							})
+						}
+					}
+				}
 			}
 		}
 		ao.sentinelMu.Unlock()
+	}
+
+	if len(recoveries) > 0 {
+		go func(items []recoveryNotice) {
+			for _, item := range items {
+				summary := fmt.Sprintf("服务器已恢复上线（离线时长约 %s，地区 %s，IP %s）", item.downFor, item.country, item.ipv4)
+				if DB != nil {
+					inc := model.AIOpsIncident{
+						ServerID:       item.server.ID,
+						ServerName:     item.server.Name,
+						TriggerType:    "recovery",
+						TriggerSummary: summary,
+						Status:         "resolved",
+						Severity:       "low",
+						SmallVerdict:   "离线告警节点已重新恢复上报",
+						LargeReport:    fmt.Sprintf("### 🟢 节点恢复上线：%s (#%d)\n- **恢复详情**：%s", item.server.Name, item.server.ID, summary),
+					}
+					_ = DB.Create(&inc).Error
+					ao.pruneOldIncidents()
+				}
+				ao.pushDiagnosisAlert(cfg, item.server, fmt.Sprintf("🟢 AI 哨兵通知：[%s] 已恢复上线\n%s", item.server.Name, summary))
+			}
+		}(recoveries)
 	}
 
 	if !cfg.Enabled || ServerShared == nil {
@@ -945,7 +1069,6 @@ func (ao *AIOpsClass) RunSentinelTick() {
 	}
 	var candidates []candidateAnomaly
 
-	offlineIgnoreSet := parseServerIDSet(cfg.OfflineIgnoreServerIDs)
 	offlineGraceMin := cfg.OfflineThresholdMin
 	if offlineGraceMin < 1 || offlineGraceMin > 60 {
 		offlineGraceMin = 5
@@ -975,6 +1098,11 @@ func (ao *AIOpsClass) RunSentinelTick() {
 					})
 				}
 			}
+			continue
+		}
+
+		// Skip metric checks when TCP gRPC is down and only UDP heartbeat is alive (metrics would be stale).
+		if b.UDPOnly {
 			continue
 		}
 
@@ -1072,6 +1200,18 @@ func (ao *AIOpsClass) investigateServerAnomaly(srv *model.Server, triggerType, t
 			"large_report":  report,
 		}).Error
 		ao.pushDiagnosisAlert(cfg, srv, fmt.Sprintf("🤖 AI 哨兵告警：[%s] 离线失联\n%s", srv.Name, triggerSummary))
+		if triggerType == "offline" {
+			ao.sentinelMu.Lock()
+			if ao.offlineAlertedAt == nil {
+				ao.offlineAlertedAt = make(map[uint64]time.Time)
+			}
+			offlineSince := time.Now()
+			if ls, ok := ao.everSeenOnline[srv.ID]; ok && !ls.IsZero() && ls.Before(offlineSince) {
+				offlineSince = ls
+			}
+			ao.offlineAlertedAt[srv.ID] = offlineSince
+			ao.sentinelMu.Unlock()
+		}
 		return
 	}
 
@@ -1270,6 +1410,10 @@ func (ao *AIOpsClass) TriggerManualPatrol() error {
 }
 
 func (ao *AIOpsClass) pushDiagnosisAlert(cfg model.AIOpsConfig, srv *model.Server, message string) {
+	if ao.alertSender != nil {
+		ao.alertSender(cfg, srv, message)
+		return
+	}
 	if cfg.NotificationGroupID > 0 && NotificationShared != nil {
 		NotificationShared.SendNotification(cfg.NotificationGroupID, message, "", srv)
 	}

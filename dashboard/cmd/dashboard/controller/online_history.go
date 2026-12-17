@@ -81,10 +81,11 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 	}
 
 	runtime := server.RuntimeSnapshot()
-	currentlyOnline := runtime.Reporting && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= model.OnlineActiveWindow
+	effectiveLastActive := runtime.EffectiveLastActive(now)
+	currentlyOnline := (runtime.Reporting && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= model.OnlineActiveWindow) || runtime.IsUDPAlive(now)
 	var lastActive *time.Time
-	if !runtime.LastActive.IsZero() {
-		lastActiveUTC := runtime.LastActive.UTC()
+	if !effectiveLastActive.IsZero() {
+		lastActiveUTC := effectiveLastActive.UTC()
 		lastActive = &lastActiveUTC
 	}
 

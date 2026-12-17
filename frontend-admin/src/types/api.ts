@@ -565,6 +565,8 @@ export interface ModelServer {
     host: ModelHost
     id: number
     last_active: string
+    last_udp_heartbeat?: string
+    udp_only?: boolean
     name: string
     /** 管理员可见备注 */
     note: string

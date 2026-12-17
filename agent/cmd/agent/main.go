@@ -265,6 +265,10 @@ func run() {
 	var dashboardBootTimeReceipt *pb.Uint64Receipt
 	var conn *grpc.ClientConn
 
+	udpCtx, udpCancel := context.WithCancel(context.Background())
+	defer udpCancel()
+	go startUDPHeartbeatLoop(udpCtx)
+
 	retry := func() {
 		initialized = false
 		if conn != nil {

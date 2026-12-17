@@ -357,8 +357,9 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 		// Persist while owning the lease; a replaced stream must never close a
 		// newer stream's session between Clear and RecordOffline.
 		lease.ClearWithSideEffect(func() {
-			if singleton.OnlineHistoryShared != nil {
-				singleton.OnlineHistoryShared.RecordOffline(clientID, time.Now())
+			now := time.Now()
+			if singleton.OnlineHistoryShared != nil && !server.RuntimeSnapshot().IsUDPAlive(now) {
+				singleton.OnlineHistoryShared.RecordOffline(clientID, now)
 			}
 			// Persist the last state at once, not only within the throttle.
 			singleton.ServerSnapshotShared.MarkDirty(clientID)

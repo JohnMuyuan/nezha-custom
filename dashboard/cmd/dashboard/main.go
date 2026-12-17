@@ -29,6 +29,7 @@ import (
 	"github.com/nezhahq/nezha/pkg/idcodec"
 	"github.com/nezhahq/nezha/pkg/utils"
 	"github.com/nezhahq/nezha/proto"
+	servicerpc "github.com/nezhahq/nezha/service/rpc"
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
@@ -280,6 +281,13 @@ func main() {
 				InsecureSkipVerify: singleton.Conf.HTTPS.InsecureTLS,
 				Certificates:       []tls.Certificate{*httpsCertificate},
 			},
+		}
+	}
+
+	if singleton.Conf.ListenPort > 0 {
+		udpAddr := dashboardListenerAddress(singleton.Conf.ListenHost, singleton.Conf.ListenPort)
+		if err := servicerpc.StartUDPHeartbeatServer(restartCtx, udpAddr); err != nil {
+			log.Printf("NEZHA>> WARNING: UDP heartbeat listener on %s failed: %v", udpAddr, err)
 		}
 	}
 

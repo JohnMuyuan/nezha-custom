@@ -49,6 +49,7 @@ export interface AIOpsConfigView {
     cooldown_min: number
     offline_threshold_min: number
     offline_ignore_server_ids: string
+    online_recovery_notify: boolean
     auto_self_heal: boolean
     notification_group_id: number
     telegram_enabled: boolean
@@ -83,6 +84,7 @@ export interface AIOpsConfigUpdatePayload {
     cooldown_min: number
     offline_threshold_min: number
     offline_ignore_server_ids: string
+    online_recovery_notify: boolean
     auto_self_heal: boolean
     notification_group_id: number
     telegram_enabled: boolean
@@ -146,6 +148,7 @@ export interface AIOpsIncident {
         | "diagnosing"
         | "reported"
         | "healed"
+        | "resolved"
         | "refused"
         | "error"
     severity: "low" | "medium" | "high"

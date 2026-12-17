@@ -414,6 +414,7 @@ export default function AIOpsPage() {
         cooldown_min: 60,
         offline_threshold_min: 5,
         offline_ignore_server_ids: "",
+        online_recovery_notify: true,
         auto_self_heal: false,
         notification_group_id: 0,
         telegram_enabled: false,
@@ -462,6 +463,7 @@ export default function AIOpsPage() {
             cooldown_min: view.cooldown_min || 60,
             offline_threshold_min: view.offline_threshold_min || 5,
             offline_ignore_server_ids: view.offline_ignore_server_ids || "",
+            online_recovery_notify: view.online_recovery_notify ?? true,
             auto_self_heal: view.auto_self_heal,
             notification_group_id: view.notification_group_id || 0,
             telegram_enabled: view.telegram_enabled,
@@ -1241,6 +1243,12 @@ export default function AIOpsPage() {
                                                     ⚠️ 模型拒答未执行（请人工核查）
                                                 </span>
                                             )
+                                        case "resolved":
+                                            return (
+                                                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                    🟢 节点已恢复上线
+                                                </span>
+                                            )
                                         case "healed":
                                             return (
                                                 <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
@@ -1987,6 +1995,27 @@ export default function AIOpsPage() {
                                             ))}
                                         </SelectContent>
                                     </Select>
+                                </div>
+
+                                <div className="flex items-end">
+                                    <div className="flex w-full items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2.5">
+                                        <Checkbox
+                                            id="online_recovery_notify_chk"
+                                            checked={formState.online_recovery_notify}
+                                            onCheckedChange={(v) =>
+                                                setFormState({
+                                                    ...formState,
+                                                    online_recovery_notify: Boolean(v),
+                                                })
+                                            }
+                                        />
+                                        <Label
+                                            htmlFor="online_recovery_notify_chk"
+                                            className="cursor-pointer text-xs leading-snug"
+                                        >
+                                            离线告警后，节点重新上线时推送「恢复上线」通知（并清除该机离线冷却，不消耗 LLM Token）
+                                        </Label>
+                                    </div>
                                 </div>
 
                                 <div className="flex items-end">
