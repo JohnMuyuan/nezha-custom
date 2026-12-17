@@ -107,13 +107,19 @@ export function normalizePeriod(cycleRaw: string): {
 	cycleLabel: string;
 } {
 	const c = (cycleRaw || "").trim().toLowerCase();
-	if (/年|yr|year|annual|y\b/.test(c)) {
-		return { period: "year", cycleDays: 365, cycleLabel: "年" };
-	}
-	if (/半年|half|semi|h\b/.test(c)) {
+	// Check half-year before year so "半年" / "half-year" / "semi-annual" match
+	// half-year, and avoid regex lookbehind to stay compatible with Safari 15.
+	if (/半年|^半$|(?:^|[^a-z])(?:half|semi|h(?:$|[^a-z]))/.test(c)) {
 		return { period: "half-year", cycleDays: 182.5, cycleLabel: "半年" };
 	}
-	if (/季|quarter|qr|q\b/.test(c)) {
+	if (
+		/年|(?:^|[^a-z])(?:yr|yrs|year|yearly|years|annual|annually|y)(?:$|[^a-z])/.test(
+			c,
+		)
+	) {
+		return { period: "year", cycleDays: 365, cycleLabel: "年" };
+	}
+	if (/季|(?:^|[^a-z])(?:quarter|quarterly|qtr|qr|q)(?:$|[^a-z])/.test(c)) {
 		return { period: "quarter", cycleDays: 90, cycleLabel: "季" };
 	}
 	return { period: "month", cycleDays: 30, cycleLabel: "月" };

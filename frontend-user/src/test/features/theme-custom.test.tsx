@@ -16,6 +16,7 @@ import ServerInspectionTab from "@/features/theme-custom/ServerInspectionTab";
 import {
 	formatFileSizeParts,
 	getTrafficGradientColor,
+	normalizePeriod,
 	parseServerBilling,
 } from "@/features/theme-custom/server-billing";
 import {
@@ -105,6 +106,96 @@ describe("Theme Custom Enhancements", () => {
 		expect(parsed?.remainingDays).toBeGreaterThan(170);
 		expect(parsed?.remainingValue).toBeGreaterThan(45);
 		expect(parsed?.merchant).toBe("DemoHost");
+	});
+
+	it("normalizes English and Chinese billing cycles without false suffix matches", () => {
+		for (const raw of [
+			"Month",
+			"Monthly",
+			"month",
+			"mo",
+			"m",
+			"1m",
+			"月",
+			"月付",
+			"",
+		]) {
+			expect(normalizePeriod(raw), raw).toEqual({
+				period: "month",
+				cycleDays: 30,
+				cycleLabel: "月",
+			});
+		}
+		for (const raw of [
+			"Quarter",
+			"Quarterly",
+			"qtr",
+			"qr",
+			"q",
+			"1q",
+			"季",
+			"季付",
+		]) {
+			expect(normalizePeriod(raw), raw).toEqual({
+				period: "quarter",
+				cycleDays: 90,
+				cycleLabel: "季",
+			});
+		}
+		for (const raw of [
+			"Half",
+			"half-year",
+			"halfyear",
+			"semi-annual",
+			"semi-annually",
+			"h",
+			"1h",
+			"半",
+			"半年",
+		]) {
+			expect(normalizePeriod(raw), raw).toEqual({
+				period: "half-year",
+				cycleDays: 182.5,
+				cycleLabel: "半年",
+			});
+		}
+		for (const raw of [
+			"Year",
+			"Yearly",
+			"yr",
+			"yrs",
+			"annual",
+			"annually",
+			"y",
+			"1y",
+			"年",
+			"年付",
+		]) {
+			expect(normalizePeriod(raw), raw).toEqual({
+				period: "year",
+				cycleDays: 365,
+				cycleLabel: "年",
+			});
+		}
+
+		const monthlyServer = createServer({
+			id: 2,
+			name: "Monthly Node",
+			public_note: JSON.stringify({
+				billingDataMod: {
+					startDate: "2026-04-01T00:00:00+08:00",
+					endDate: "2026-05-16T00:00:00+08:00",
+					autoRenewal: "1",
+					cycle: "Month",
+					amount: "￥69",
+				},
+			}),
+		});
+		const parsedMonthly = parseServerBilling(monthlyServer, "$");
+		expect(parsedMonthly?.period).toBe("month");
+		expect(parsedMonthly?.cycleDays).toBe(30);
+		expect(parsedMonthly?.price).toBe(69);
+		expect(parsedMonthly?.currencyCode).toBe("CNY");
 	});
 
 	it("renders RemainingValueBadge when enabled via ThemeCustomProvider", () => {

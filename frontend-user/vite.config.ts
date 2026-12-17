@@ -1,7 +1,12 @@
 import { execSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+
+// Canonicalize drive-letter casing on Windows so Vite 8 (Rolldown) does not
+// duplicate modules between a lowercase-drive cwd (d:/...) and uppercase @/ alias.
+const rootDir = fs.realpathSync.native(import.meta.dirname);
 
 // Node ≥25 默认启用实验性 webstorage：其全局 localStorage 在无有效存储文件时
 // 会遮蔽 jsdom 注入的同名全局（localStorage.clear 变为非函数）。测试 worker
@@ -41,6 +46,7 @@ const getVendorChunkName = (moduleId: string) => {
 
 // https://vite.dev/config/
 export default defineConfig({
+	root: rootDir,
 	base: "/",
 	define: {
 		"import.meta.env.VITE_GIT_HASH": JSON.stringify(getGitHash()),
@@ -48,7 +54,7 @@ export default defineConfig({
 	plugins: [react()],
 	resolve: {
 		alias: {
-			"@": path.resolve(__dirname, "./src"),
+			"@": path.resolve(rootDir, "./src"),
 		},
 	},
 	server: {
