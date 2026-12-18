@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAuth } from "@/hooks/useAuth"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import { ModelServer } from "@/types"
 import {
     Archive,
@@ -125,6 +126,8 @@ export default function MigrationPage() {
         hydratedRef.current = true
         syncFromView(cfg)
     }, [cfg])
+
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
 
     const onlineLinuxServers = useMemo(
         () => (servers ?? []).filter((s) => isServerOnline(s) && !isWindowsServer(s)),
@@ -1009,13 +1012,15 @@ export default function MigrationPage() {
                                                 <td className="px-3 py-2 font-medium">
                                                     <label
                                                         htmlFor={`mig-srv-${srv.id}`}
+                                                        title={formatServerIdHint(srv.id)}
                                                         className={
                                                             disabled
                                                                 ? "cursor-not-allowed"
                                                                 : "cursor-pointer"
                                                         }
                                                     >
-                                                        {srv.name} (#{srv.id})
+                                                        {srv.name} (#
+                                                        {getServerSeq(serverSeqMap, srv.id)})
                                                     </label>
                                                 </td>
                                                 <td className="px-3 py-2 text-muted-foreground">
@@ -1067,8 +1072,12 @@ export default function MigrationPage() {
                                     <tbody className="divide-y">
                                         {migrateResults.map((r) => (
                                             <tr key={r.server_id}>
-                                                <td className="px-3 py-2 font-medium">
-                                                    {r.server_name || `#${r.server_id}`}
+                                                <td
+                                                    className="px-3 py-2 font-medium"
+                                                    title={formatServerIdHint(r.server_id)}
+                                                >
+                                                    {r.server_name ||
+                                                        `#${getServerSeq(serverSeqMap, r.server_id)}`}
                                                 </td>
                                                 <td className="px-3 py-2">
                                                     {r.success ? (

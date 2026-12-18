@@ -13,16 +13,26 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table"
+import { useServer } from "@/hooks/useServer"
+import {
+    buildServerSeqMap,
+    formatRawServerIdListHint,
+    formatServerSeqList,
+} from "@/lib/server-seq"
 import { selectableTableFeatures } from "@/lib/table"
 import { ModelServerGroupResponseItem } from "@/types"
 import { ColumnDef, flexRender, useTable } from "@tanstack/react-table"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import useSWR from "swr"
 
 export default function ServerGroupPage() {
     const { t } = useTranslation()
+    const { servers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+    const serverSeqMapRef = useRef(serverSeqMap)
+    serverSeqMapRef.current = serverSeqMap
     const { data, mutate, error, isLoading } = useSWR<ModelServerGroupResponseItem[]>(
         "/api/v1/server-group",
         swrFetcher,
@@ -83,14 +93,19 @@ export default function ServerGroupPage() {
                     },
                 },
                 {
-                    header: t("Server") + "(ID)",
+                    header: t("Server") + "(序号)",
                     accessorKey: "servers",
                     accessorFn: (row) => row.servers,
                     cell: ({ row }) => {
                         const s = row.original
                         return (
-                            <div className="max-w-48 whitespace-normal break-words">
-                                <span>{(s.servers || []).join(",")}</span>
+                            <div
+                                className="max-w-48 whitespace-normal break-words"
+                                title={formatRawServerIdListHint(s.servers)}
+                            >
+                                <span>
+                                    {formatServerSeqList(serverSeqMapRef.current, s.servers)}
+                                </span>
                             </div>
                         )
                     },
@@ -119,8 +134,9 @@ export default function ServerGroupPage() {
         )
 
     const dataCache = useMemo(() => {
-        return data ?? []
-    }, [data])
+        void serverSeqMap
+        return data ? [...data] : []
+    }, [data, serverSeqMap])
 
     const table = useTable({
         features: selectableTableFeatures,

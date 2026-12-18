@@ -105,7 +105,11 @@ const router = createBrowserRouter([
             },
             {
                 path: "/dashboard/nat",
-                element: <NATPage />,
+                element: (
+                    <ServerProvider withServer>
+                        <NATPage />
+                    </ServerProvider>
+                ),
             },
             {
                 path: "/dashboard/server-group",
@@ -199,26 +203,34 @@ const router = createBrowserRouter([
             },
             {
                 path: "/dashboard/transfer",
-                element: <TransferPage />,
+                element: (
+                    <ServerProvider withServer>
+                        <TransferPage />
+                    </ServerProvider>
+                ),
             },
             {
                 path: "/dashboard/expiry-notify",
                 element: (
-                    <NotificationProvider withNotifierGroup>
-                        <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载到期提醒中心...</div>}>
-                            <ExpiryNotifyPage />
-                        </Suspense>
-                    </NotificationProvider>
+                    <ServerProvider withServer>
+                        <NotificationProvider withNotifierGroup>
+                            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载到期提醒中心...</div>}>
+                                <ExpiryNotifyPage />
+                            </Suspense>
+                        </NotificationProvider>
+                    </ServerProvider>
                 ),
             },
             {
                 path: "/dashboard/ai-ops",
                 element: (
-                    <NotificationProvider withNotifierGroup>
-                        <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载 AI 运维助手...</div>}>
-                            <AIOpsPage />
-                        </Suspense>
-                    </NotificationProvider>
+                    <ServerProvider withServer>
+                        <NotificationProvider withNotifierGroup>
+                            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">正在加载 AI 运维助手...</div>}>
+                                <AIOpsPage />
+                            </Suspense>
+                        </NotificationProvider>
+                    </ServerProvider>
                 ),
             },
             {

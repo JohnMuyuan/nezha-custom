@@ -16,6 +16,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { useNotification } from "@/hooks/useNotfication"
+import { useServer } from "@/hooks/useServer"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import {
     AlertTriangle,
     BellRing,
@@ -156,6 +158,8 @@ function formatLocalTime(iso?: string) {
 
 export default function ExpiryNotifyPage() {
     const { notifierGroup } = useNotification()
+    const { servers: canonicalServers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(canonicalServers), [canonicalServers])
     const [view, setView] = useState<ExpiryNotifyConfigView | null>(null)
     const [form, setForm] = useState<ExpiryNotifyConfigUpdatePayload | null>(null)
     const [loading, setLoading] = useState(true)
@@ -1269,8 +1273,11 @@ export default function ExpiryNotifyPage() {
                                             <th scope="row">
                                                 <div className="flex items-center gap-2">
                                                     <span>{s.server_name}</span>
-                                                    <span className="text-xs font-normal text-muted-foreground">
-                                                        #{s.server_id}
+                                                    <span
+                                                        className="font-mono text-xs font-normal tabular-nums text-muted-foreground"
+                                                        title={formatServerIdHint(s.server_id)}
+                                                    >
+                                                        #{getServerSeq(serverSeqMap, s.server_id)}
                                                     </span>
                                                 </div>
                                             </th>

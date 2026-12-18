@@ -12,17 +12,27 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table"
+import { useServer } from "@/hooks/useServer"
+import {
+    buildServerSeqMap,
+    formatRawServerIdListHint,
+    formatServerSeqList,
+} from "@/lib/server-seq"
 import { selectableTableFeatures } from "@/lib/table"
 import { ModelService as Service } from "@/types"
 import { serviceTypes } from "@/types"
 import { ColumnDef, flexRender, useTable } from "@tanstack/react-table"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import useSWR from "swr"
 
 export default function ServicePage() {
     const { t } = useTranslation()
+    const { servers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+    const serverSeqMapRef = useRef(serverSeqMap)
+    serverSeqMapRef.current = serverSeqMap
     const { data, mutate, error, isLoading } = useSWR<Service[]>("/api/v1/service/list", swrFetcher)
 
     useEffect(() => {
@@ -109,9 +119,15 @@ export default function ServicePage() {
                 header: t("SpecificServers"),
                 cell: ({ row }) => {
                     const s = row.original
+                    const ids = Object.keys(s.skip_servers ?? {})
+                        .map(Number)
+                        .filter((n) => Number.isFinite(n))
                     return (
-                        <div className="max-w-32 whitespace-normal break-words">
-                            {Object.keys(s.skip_servers ?? {}).join(",")}
+                        <div
+                            className="max-w-32 whitespace-normal break-words"
+                            title={formatRawServerIdListHint(ids)}
+                        >
+                            {formatServerSeqList(serverSeqMapRef.current, ids)}
                         </div>
                     )
                 },
@@ -167,8 +183,9 @@ export default function ServicePage() {
     )
 
     const dataCache = useMemo(() => {
-        return data ?? []
-    }, [data])
+        void serverSeqMap
+        return data ? [...data] : []
+    }, [data, serverSeqMap])
 
     const table = useTable({
         features: selectableTableFeatures,

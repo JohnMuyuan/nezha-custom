@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import copy from "copy-to-clipboard"
 import {
     Activity,
@@ -171,6 +172,8 @@ export default function AgentRelayPage() {
     useEffect(() => {
         void loadOverview(false)
     }, [loadOverview])
+
+    const serverSeqMap = useMemo(() => buildServerSeqMap(overview?.routes), [overview?.routes])
 
     const hasSwitching = useMemo(
         () => overview?.routes.some((r) => r.status === "switching") ?? false,
@@ -420,14 +423,17 @@ export default function AgentRelayPage() {
                 return false
             }
             if (!q) return true
+            const qNum = q.startsWith("#") ? q.slice(1) : q
+            const seq = getServerSeq(serverSeqMap, r.server_id)
             return (
                 r.server_name.toLowerCase().includes(q) ||
-                String(r.server_id) === q ||
+                String(seq) === qNum ||
+                String(r.server_id) === qNum ||
                 (r.connecting_ip || "").toLowerCase().includes(q) ||
                 (r.public_ipv4 || "").toLowerCase().includes(q)
             )
         })
-    }, [overview, search, filter])
+    }, [overview, search, filter, serverSeqMap])
 
     const stats = useMemo(() => {
         const nodes = overview?.nodes ?? []
@@ -568,8 +574,12 @@ export default function AgentRelayPage() {
                                                         }`}
                                                         title={node.online ? "在线" : "离线"}
                                                     />
-                                                    <span className="truncate">
-                                                        #{node.server_id} {node.server_name}
+                                                    <span
+                                                        className="truncate"
+                                                        title={formatServerIdHint(node.server_id)}
+                                                    >
+                                                        #{getServerSeq(serverSeqMap, node.server_id)}{" "}
+                                                        {node.server_name}
                                                     </span>
                                                     {node.country_code && (
                                                         <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
@@ -822,8 +832,9 @@ export default function AgentRelayPage() {
                                                                 : "bg-muted-foreground/40"
                                                         }`}
                                                     />
-                                                    <span>
-                                                        #{row.server_id} {row.server_name}
+                                                    <span title={formatServerIdHint(row.server_id)}>
+                                                        #{getServerSeq(serverSeqMap, row.server_id)}{" "}
+                                                        {row.server_name}
                                                     </span>
                                                     {row.country_code && (
                                                         <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
@@ -907,7 +918,8 @@ export default function AgentRelayPage() {
                                                                 value={n.id}
                                                                 disabled={n.status !== "active" && n.id !== row.relay_node_id}
                                                             >
-                                                                #{n.server_id} {n.server_name} (:{n.listen_port} ·{" "}
+                                                                #{getServerSeq(serverSeqMap, n.server_id)}{" "}
+                                                                {n.server_name} (:{n.listen_port} ·{" "}
                                                                 {n.mode === "tls" ? "TLS" : "TCP+UDP"})
                                                                 {n.status !== "active" ? " [未运行]" : ""}
                                                             </option>
@@ -1063,7 +1075,8 @@ export default function AgentRelayPage() {
                                 )}
                                 {eligibleRelayCandidates.map((r) => (
                                     <option key={r.server_id} value={r.server_id}>
-                                        #{r.server_id} {r.server_name} ({r.online ? "在线" : "离线"} ·{" "}
+                                        #{getServerSeq(serverSeqMap, r.server_id)} {r.server_name} (
+                                        {r.online ? "在线" : "离线"} ·{" "}
                                         {r.agent_version || "未知"})
                                     </option>
                                 ))}

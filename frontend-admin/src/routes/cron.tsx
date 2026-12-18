@@ -14,17 +14,27 @@ import {
     TableRow,
 } from "@/components/ui/table"
 import { IconButton } from "@/components/xui/icon-button"
+import { useServer } from "@/hooks/useServer"
+import {
+    buildServerSeqMap,
+    formatRawServerIdListHint,
+    formatServerSeqList,
+} from "@/lib/server-seq"
 import { selectableTableFeatures } from "@/lib/table"
 import { ModelCron } from "@/types"
 import { cronTypes } from "@/types"
 import { ColumnDef, flexRender, useTable } from "@tanstack/react-table"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import useSWR from "swr"
 
 export default function CronPage() {
     const { t } = useTranslation()
+    const { servers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+    const serverSeqMapRef = useRef(serverSeqMap)
+    serverSeqMapRef.current = serverSeqMap
     const { data, mutate, error, isLoading } = useSWR<ModelCron[]>("/api/v1/cron", swrFetcher)
 
     useEffect(() => {
@@ -135,8 +145,11 @@ export default function CronPage() {
                 cell: ({ row }) => {
                     const s = row.original
                     return (
-                        <div className="max-w-16 whitespace-normal break-words">
-                            <span>{(s.servers || []).join(",")}</span>
+                        <div
+                            className="max-w-16 whitespace-normal break-words"
+                            title={formatRawServerIdListHint(s.servers)}
+                        >
+                            <span>{formatServerSeqList(serverSeqMapRef.current, s.servers)}</span>
                         </div>
                     )
                 },
@@ -201,8 +214,9 @@ export default function CronPage() {
     )
 
     const dataCache = useMemo(() => {
-        return data ?? []
-    }, [data])
+        void serverSeqMap
+        return data ? [...data] : []
+    }, [data, serverSeqMap])
 
     const table = useTable({
         features: selectableTableFeatures,

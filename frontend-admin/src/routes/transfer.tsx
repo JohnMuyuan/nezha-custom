@@ -11,6 +11,8 @@ import {
     TableRow,
 } from "@/components/ui/table"
 import { useAuth } from "@/hooks/useAuth"
+import { useServer } from "@/hooks/useServer"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import {
     ModelServerTransfer,
     ModelServerTransferStatus,
@@ -43,6 +45,8 @@ const statusMeta: Record<
 export default function TransferPage() {
     const { t } = useTranslation()
     const { profile } = useAuth()
+    const { servers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
     const isAdmin = profile?.role === 0
     const callerID = profile?.id
     const { data, mutate, error } = useSWR<ModelServerTransfer[]>("/api/v1/transfer", swrFetcher)
@@ -212,7 +216,12 @@ export default function TransferPage() {
                             return (
                                 <TableRow key={row.id}>
                                     <TableCell>{row.id}</TableCell>
-                                    <TableCell>{row.server_id}</TableCell>
+                                    <TableCell
+                                        className="font-mono tabular-nums"
+                                        title={formatServerIdHint(row.server_id)}
+                                    >
+                                        {getServerSeq(serverSeqMap, row.server_id)}
+                                    </TableCell>
                                     <TableCell>{row.from_user_id}</TableCell>
                                     <TableCell>{row.to_user_id}</TableCell>
                                     <TableCell>{row.initiator_id}</TableCell>

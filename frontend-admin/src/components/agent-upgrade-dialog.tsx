@@ -12,6 +12,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { IconButton } from "@/components/xui/icon-button"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import { ModelServer } from "@/types"
 import {
     CheckCircle2,
@@ -108,6 +109,8 @@ function StatusIcon({ status }: { status: AgentUpgradeStatus }) {
 export function AgentUpgradeDialog({ servers, selectedIds, onComplete }: AgentUpgradeDialogProps) {
     const dialogRef = useRef<HTMLDialogElement>(null)
     const titleId = useId()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+
     const [open, setOpen] = useState(false)
     const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -504,7 +507,12 @@ export function AgentUpgradeDialog({ servers, selectedIds, onComplete }: AgentUp
                                                     />
                                                     <div className="min-w-0">
                                                         <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                                                            <span className="text-muted-foreground">#{s.id}</span>
+                                                            <span
+                                                                className="font-mono tabular-nums text-muted-foreground"
+                                                                title={formatServerIdHint(s.id)}
+                                                            >
+                                                                #{getServerSeq(serverSeqMap, s.id)}
+                                                            </span>
                                                             <span className="truncate">{s.name}</span>
                                                             {!online && (
                                                                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">

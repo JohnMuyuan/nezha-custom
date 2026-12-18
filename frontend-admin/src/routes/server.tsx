@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/table"
 import { IconButton } from "@/components/xui/icon-button"
 import { useServer } from "@/hooks/useServer"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import { selectableTableFeatures } from "@/lib/table"
 import { joinIP } from "@/lib/utils"
 import { ModelServer as Server } from "@/types"
@@ -49,6 +50,9 @@ export default function ServerPage() {
     // 所以列里通过 ref 读取最新的分组，分组变化时改为让数据换一个引用来重算各行的值。
     const serverGroupsRef = useRef(serverGroups)
     serverGroupsRef.current = serverGroups
+    const serverSeqMap = useMemo(() => buildServerSeqMap(data), [data])
+    const serverSeqMapRef = useRef(serverSeqMap)
+    serverSeqMapRef.current = serverSeqMap
 
     useEffect(() => {
         if (error)
@@ -84,9 +88,26 @@ export default function ServerPage() {
                 enableHiding: false,
             },
             {
-                header: "ID",
+                header: "序号",
                 accessorKey: "id",
-                accessorFn: (row) => `${row.id}(${row.display_index})`,
+                accessorFn: (row) => getServerSeq(serverSeqMapRef.current, row.id),
+                cell: ({ row }) => {
+                    const s = row.original
+                    const seq = getServerSeq(serverSeqMapRef.current, s.id)
+                    return (
+                        <span
+                            className="font-mono tabular-nums"
+                            title={formatServerIdHint(s.id, s.display_index)}
+                        >
+                            {seq}
+                            {s.display_index !== 0 && (
+                                <span className="ml-1 text-xs text-muted-foreground">
+                                    ({s.display_index})
+                                </span>
+                            )}
+                        </span>
+                    )
+                },
             },
             {
                 header: t("Name"),

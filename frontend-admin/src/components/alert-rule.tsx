@@ -34,11 +34,12 @@ import { MultiSelect } from "@/components/xui/multi-select"
 import { useNotification } from "@/hooks/useNotfication"
 import { useServer } from "@/hooks/useServer"
 import { ALERT_METRIC_OPTIONS, formatHumanBytes } from "@/lib/notification-presets"
+import { buildServerSeqMap, getServerSeq } from "@/lib/server-seq"
 import { conv } from "@/lib/utils"
 import { ModelAlertRule } from "@/types"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { ChevronDown, Plus, ShieldPlus, Trash2, Wand2 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useForm, useWatch } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
@@ -313,10 +314,12 @@ export const AlertRuleCard: React.FC<AlertRuleCardProps> = ({ data, mutate }) =>
         await mutate()
     }
 
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+
     const serverOptions =
         servers?.map((s) => ({
             value: String(s.id),
-            label: `${s.name} (#${s.id})`,
+            label: `${s.name} (#${getServerSeq(serverSeqMap, s.id)})`,
         })) || []
 
     return (

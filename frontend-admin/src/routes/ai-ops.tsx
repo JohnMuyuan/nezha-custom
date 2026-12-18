@@ -41,6 +41,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useAuth } from "@/hooks/useAuth"
 import { useNotification } from "@/hooks/useNotfication"
+import { useServer } from "@/hooks/useServer"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import {
     Activity,
     Bot,
@@ -351,6 +353,7 @@ function ToolStepsDisclosure({ steps }: { steps: AIOpsToolStep[] }) {
 export default function AIOpsPage() {
     const { profile, loading: authLoading } = useAuth()
     const { notifierGroup } = useNotification()
+    const { servers: canonicalServers } = useServer()
     const isAdmin = profile?.role === 0
 
     const [activeTab, setActiveTab] = useState<string>("chat")
@@ -364,6 +367,23 @@ export default function AIOpsPage() {
         isAdmin ? "/api/v1/ai-ops/config" : null,
         swrFetcher,
     )
+
+    const serverSeqMap = useMemo(
+        () =>
+            buildServerSeqMap(
+                canonicalServers && canonicalServers.length > 0
+                    ? canonicalServers
+                    : cfgData?.servers,
+            ),
+        [canonicalServers, cfgData?.servers],
+    )
+
+    const sortedIgnoreServers = useMemo(() => {
+        if (!cfgData?.servers) return []
+        return [...cfgData.servers].sort(
+            (a, b) => getServerSeq(serverSeqMap, a.id) - getServerSeq(serverSeqMap, b.id),
+        )
+    }, [cfgData?.servers, serverSeqMap])
 
     const { data: sessions, mutate: mutateSessions } = useSWR<AIOpsChatSession[]>(
         isAdmin ? "/api/v1/ai-ops/sessions" : null,
@@ -1906,9 +1926,10 @@ export default function AIOpsPage() {
                                 </p>
                                 {cfgData?.servers && cfgData.servers.length > 0 ? (
                                     <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 lg:grid-cols-3">
-                                        {cfgData.servers.map((srv) => {
+                                        {sortedIgnoreServers.map((srv) => {
                                             const checked = offlineIgnoreSet.has(srv.id)
                                             const cbId = `offline-ignore-srv-${srv.id}`
+                                            const seq = getServerSeq(serverSeqMap, srv.id)
                                             return (
                                                 <div
                                                     key={srv.id}
@@ -1937,10 +1958,10 @@ export default function AIOpsPage() {
                                                     <label
                                                         htmlFor={cbId}
                                                         className="min-w-0 flex-1 cursor-pointer truncate"
-                                                        title={`#${srv.id} ${srv.name}`}
+                                                        title={`#${seq} ${srv.name} (${formatServerIdHint(srv.id)})`}
                                                     >
-                                                        <span className="mr-1 font-mono text-[11px] text-muted-foreground">
-                                                            #{srv.id}
+                                                        <span className="mr-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                                                            #{seq}
                                                         </span>
                                                         {srv.name}
                                                     </label>

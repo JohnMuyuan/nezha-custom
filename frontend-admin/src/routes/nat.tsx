@@ -12,16 +12,22 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table"
+import { useServer } from "@/hooks/useServer"
+import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import { selectableTableFeatures } from "@/lib/table"
 import { ModelNAT } from "@/types"
 import { ColumnDef, flexRender, useTable } from "@tanstack/react-table"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import useSWR from "swr"
 
 export default function NATPage() {
     const { t } = useTranslation()
+    const { servers } = useServer()
+    const serverSeqMap = useMemo(() => buildServerSeqMap(servers), [servers])
+    const serverSeqMapRef = useRef(serverSeqMap)
+    serverSeqMapRef.current = serverSeqMap
     const { data, mutate, error, isLoading } = useSWR<ModelNAT[]>("/api/v1/nat", swrFetcher)
 
     useEffect(() => {
@@ -79,9 +85,20 @@ export default function NATPage() {
                 },
             },
             {
-                header: t("Server") + " ID",
+                header: t("Server") + " 序号",
                 accessorKey: "serverID",
-                accessorFn: (row) => row.server_id,
+                accessorFn: (row) => getServerSeq(serverSeqMapRef.current, row.server_id),
+                cell: ({ row }) => {
+                    const sid = row.original.server_id
+                    return (
+                        <span
+                            className="font-mono tabular-nums"
+                            title={formatServerIdHint(sid)}
+                        >
+                            {getServerSeq(serverSeqMapRef.current, sid)}
+                        </span>
+                    )
+                },
             },
             {
                 header: t("LocalService"),
@@ -121,8 +138,9 @@ export default function NATPage() {
     )
 
     const dataCache = useMemo(() => {
-        return data ?? []
-    }, [data])
+        void serverSeqMap
+        return data ? [...data] : []
+    }, [data, serverSeqMap])
 
     const table = useTable({
         features: selectableTableFeatures,
