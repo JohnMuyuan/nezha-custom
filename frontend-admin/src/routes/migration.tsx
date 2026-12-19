@@ -20,7 +20,6 @@ import { useAuth } from "@/hooks/useAuth"
 import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/server-seq"
 import { ModelServer } from "@/types"
 import {
-    Archive,
     CheckCircle2,
     Copy,
     Download,
@@ -282,34 +281,29 @@ export default function MigrationPage() {
         : `mkdir -p /tmp/nezha-restore && tar -xzf nezha-backup-*.tar.gz -C /tmp/nezha-restore\n[ -f nezha-image.tar.gz ] && cp nezha-image.tar.gz /tmp/nezha-restore/\nbash /tmp/nezha-restore/restore.sh`
 
     return (
-        <div className="mx-auto max-w-6xl px-3 pb-12">
+        <div className="mx-auto max-w-7xl px-3 pb-12">
             {/* 顶部标题与资产概览 */}
-            <div className="mt-5 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-0.5">
+            <div className="mt-6 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                        <h1 className="flex items-center gap-2 text-lg font-bold">
-                            <Archive className="h-5 w-5 text-primary" />
-                            <span>数据备份与一键搬家</span>
-                        </h1>
-                        <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                cfg?.telegram_auto_enabled
-                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                    : "bg-muted text-muted-foreground"
-                            }`}
-                        >
+                        <h1 className="text-3xl font-bold tracking-tight">备份与搬家</h1>
+                        <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                            <span
+                                className={`h-1.5 w-1.5 rounded-full ${cfg?.telegram_auto_enabled ? "bg-green-500" : "bg-muted-foreground/50"}`}
+                            />
                             {cfg?.telegram_auto_enabled
-                                ? `● 每日 ${String(cfg.schedule_hour).padStart(2, "0")}:${String(cfg.schedule_minute).padStart(2, "0")} 自动发 TG`
-                                : "○ 每日 TG 自动备份未开启"}
+                                ? `每日 ${String(cfg.schedule_hour).padStart(2, "0")}:${String(cfg.schedule_minute).padStart(2, "0")} 自动发 TG`
+                                : "每日自动备份未开启"}
                         </span>
                         {cfg?.has_encrypt_password && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                🔐 AES-256 加密已开启
+                            <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+                                AES-256 加密已开启
                             </span>
                         )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                        SQLite 在线热备份（不断服、不损库） · Telegram 免费异地留档 · 换机 DNS 一改全部小鸡 10 秒自动归队
+                        SQLite 在线热备份 · Telegram 异地留档 · 换机后批量切换 Agent 回源地址
                     </p>
                 </div>
 

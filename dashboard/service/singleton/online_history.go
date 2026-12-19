@@ -498,6 +498,18 @@ func (r *OnlineHistoryRecorder) Sessions(serverID uint64, start, end time.Time) 
 	return sessions, nil
 }
 
+// EarliestSessionStart 返回 online_sessions 表中最早期会话的开始时刻（空表返回零值）。
+func (r *OnlineHistoryRecorder) EarliestSessionStart() time.Time {
+	if DB == nil {
+		return time.Time{}
+	}
+	var earliestRow model.OnlineSession
+	if err := DB.Select("started_at").Order("started_at ASC").Limit(1).Find(&earliestRow).Error; err == nil && !earliestRow.StartedAt.IsZero() {
+		return earliestRow.StartedAt.UTC()
+	}
+	return time.Time{}
+}
+
 // SessionsByServers 一次性批量查询多台服务器在 [start, end) 范围内的在线会话，
 // 同时返回 online_sessions 表中最早的记录时刻（用于区分“尚未开始记录”与“全天离线”）。
 func (r *OnlineHistoryRecorder) SessionsByServers(serverIDs []uint64, start, end time.Time) (map[uint64][]model.OnlineSession, time.Time, error) {

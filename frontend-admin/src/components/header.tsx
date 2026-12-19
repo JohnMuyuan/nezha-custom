@@ -265,12 +265,7 @@ export default function Header() {
                                             asChild
                                             active={location.pathname === "/dashboard/expiry-notify"}
                                         >
-                                            <Link
-                                                to="/dashboard/expiry-notify"
-                                                className="font-semibold"
-                                            >
-                                                📅 到期提醒
-                                            </Link>
+                                            <Link to="/dashboard/expiry-notify">到期提醒</Link>
                                         </NzNavigationMenuLink>
                                     </NavigationMenuItem>
                                     <NavigationMenuItem className="shrink-0">
@@ -278,12 +273,7 @@ export default function Header() {
                                             asChild
                                             active={location.pathname === "/dashboard/ai-ops"}
                                         >
-                                            <Link
-                                                to="/dashboard/ai-ops"
-                                                className="font-semibold text-primary"
-                                            >
-                                                🤖 AI 运维
-                                            </Link>
+                                            <Link to="/dashboard/ai-ops">AI 运维</Link>
                                         </NzNavigationMenuLink>
                                     </NavigationMenuItem>
                                     <NavigationMenuItem className="shrink-0">
@@ -291,12 +281,7 @@ export default function Header() {
                                             asChild
                                             active={location.pathname === "/dashboard/migration"}
                                         >
-                                            <Link
-                                                to="/dashboard/migration"
-                                                className="font-semibold"
-                                            >
-                                                🧳 备份搬家
-                                            </Link>
+                                            <Link to="/dashboard/migration">备份与搬家</Link>
                                         </NzNavigationMenuLink>
                                     </NavigationMenuItem>
                                     <NavigationMenuItem className="shrink-0">
@@ -304,12 +289,7 @@ export default function Header() {
                                             asChild
                                             active={location.pathname === "/dashboard/relay"}
                                         >
-                                            <Link
-                                                to="/dashboard/relay"
-                                                className="font-semibold"
-                                            >
-                                                🔀 中转路由
-                                            </Link>
+                                            <Link to="/dashboard/relay">中转路由</Link>
                                         </NzNavigationMenuLink>
                                     </NavigationMenuItem>
                                 </>
@@ -351,39 +331,39 @@ export default function Header() {
                                     <>
                                         <Link
                                             to="/dashboard/expiry-notify"
-                                            className="py-1 text-sm font-semibold"
+                                            className="py-1 text-sm"
                                             onClick={() => {
                                                 setOpen(false)
                                             }}
                                         >
-                                            📅 到期提醒
+                                            到期提醒
                                         </Link>
                                         <Link
                                             to="/dashboard/ai-ops"
-                                            className="py-1 text-sm font-semibold text-primary"
+                                            className="py-1 text-sm"
                                             onClick={() => {
                                                 setOpen(false)
                                             }}
                                         >
-                                            🤖 AI 运维助手
+                                            AI 运维
                                         </Link>
                                         <Link
                                             to="/dashboard/migration"
-                                            className="py-1 text-sm font-semibold"
+                                            className="py-1 text-sm"
                                             onClick={() => {
                                                 setOpen(false)
                                             }}
                                         >
-                                            🧳 备份与搬家
+                                            备份与搬家
                                         </Link>
                                         <Link
                                             to="/dashboard/relay"
-                                            className="py-1 text-sm font-semibold"
+                                            className="py-1 text-sm"
                                             onClick={() => {
                                                 setOpen(false)
                                             }}
                                         >
-                                            🔀 中转路由
+                                            中转路由
                                         </Link>
                                     </>
                                 )}

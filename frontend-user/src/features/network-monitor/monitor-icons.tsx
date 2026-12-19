@@ -656,8 +656,8 @@ export function getLatencyHealth(
 		return {
 			tier: "excellent",
 			bars: 4,
-			textClass: "text-emerald-600 dark:text-emerald-400",
-			barClass: "bg-emerald-500",
+			textClass: "text-[#16965A] dark:text-[#34C07C]",
+			barClass: "bg-[#16965A] dark:bg-[#1FA365]",
 			label: "极佳",
 		};
 	}
@@ -665,8 +665,8 @@ export function getLatencyHealth(
 		return {
 			tier: "good",
 			bars: 3,
-			textClass: "text-sky-600 dark:text-sky-400",
-			barClass: "bg-sky-500",
+			textClass: "text-foreground",
+			barClass: "bg-[#16965A]/80 dark:bg-[#1FA365]/80",
 			label: "良好",
 		};
 	}
@@ -674,16 +674,16 @@ export function getLatencyHealth(
 		return {
 			tier: "fair",
 			bars: 2,
-			textClass: "text-amber-600 dark:text-amber-400",
-			barClass: "bg-amber-500",
+			textClass: "text-[#C46E0A] dark:text-[#E5932E]",
+			barClass: "bg-[#C46E0A] dark:bg-[#D4801E]",
 			label: "一般",
 		};
 	}
 	return {
 		tier: "poor",
 		bars: 1,
-		textClass: "text-rose-600 dark:text-rose-400",
-		barClass: "bg-rose-500",
+		textClass: "text-[#D63030] dark:text-[#EA5B5B]",
+		barClass: "bg-[#D63030] dark:bg-[#DE4848]",
 		label: "偏高",
 	};
 }
@@ -700,7 +700,7 @@ export function MonitorIdentityBadge({
 	const isSm = size === "sm";
 	const boxCls = isSm
 		? "relative flex h-5 w-5 shrink-0 items-center justify-center rounded-md"
-		: "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-background/95 shadow-xs dark:bg-neutral-900/90";
+		: "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-stone-200/80 bg-stone-50/70 dark:border-stone-800 dark:bg-stone-900/70";
 
 	const validFlag =
 		meta.countryCode && hasFlag(meta.countryCode.toUpperCase())

@@ -253,6 +253,52 @@ describe("ServerDetailOnlineHistory", () => {
 		expect(screen.getAllByTestId("period-chip")).toHaveLength(2);
 	});
 
+	it("renders clickable overview bars instead of 30 repeated cards and uses tracked window rate", async () => {
+		const user = userEvent.setup();
+		const response = onlineHistoryResponse(30);
+		response.data.days = 7;
+		response.data.window_start = "2026-10-08T00:00:00.000Z";
+		response.data.window_end = "2026-10-15T00:00:00.000Z";
+		response.data.total_online_seconds = 3 * 86400;
+		response.data.online_rate = 42.8;
+		response.data.tracked_seconds = 3 * 86400 + 3600;
+		response.data.tracked_days = 4;
+		response.data.tracked_online_rate = 98.6;
+		response.data.daily = [
+			{ date: "2026-10-09", online_seconds: 0 },
+			{ date: "2026-10-10", online_seconds: 0 },
+			{ date: "2026-10-11", online_seconds: 0 },
+			{ date: "2026-10-12", online_seconds: 86400 },
+			{ date: "2026-10-13", online_seconds: 86400 },
+			{ date: "2026-10-14", online_seconds: 82800 },
+		];
+		response.data.daily_summary = [
+			{ date: "2026-10-09", online_seconds: 0, tracked_seconds: 0 },
+			{ date: "2026-10-10", online_seconds: 0, tracked_seconds: 0 },
+			{ date: "2026-10-11", online_seconds: 0, tracked_seconds: 0 },
+			{ date: "2026-10-12", online_seconds: 86400, tracked_seconds: 86400 },
+			{ date: "2026-10-13", online_seconds: 86400, tracked_seconds: 86400 },
+			{ date: "2026-10-14", online_seconds: 82800, tracked_seconds: 86400 },
+		];
+		apiMocks.fetchServerOnlineHistory.mockResolvedValue(response);
+
+		renderWithQuery(<ServerDetailOnlineHistory server_id="7" />);
+
+		expect(await screen.findByText("98.6%")).toBeInTheDocument();
+		expect(screen.getAllByTestId("daily-overview-bar")).toHaveLength(6);
+		// Only 1 selected-day 24h card is rendered instead of 6 repeated cards
+		expect(screen.getAllByTestId("daily-online-day")).toHaveLength(1);
+		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
+			"2026-10-14",
+		);
+
+		// Clicking an earlier bar drills down to that day
+		await user.click(screen.getAllByTestId("daily-overview-bar")[3]);
+		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
+			"2026-10-12",
+		);
+	});
+
 	it.each([
 		[1800, "1h 30m"],
 		[7200, "0m"],
@@ -607,5 +653,48 @@ describe("ServerDetailOnlineHistory", () => {
 
 		// 组头合计 = 窗口时长 12h − 当日在线 2h = 10h
 		expect(screen.getByText("10h 0m")).toBeInTheDocument();
+	});
+
+	it("marks leading pre-summary partial day as untracked when tracking started later", async () => {
+		const user = userEvent.setup();
+		const data = onlineHistoryResponse().data;
+		data.days = 30;
+		data.max_days = 30;
+		data.window_start = "2026-11-20T02:00:00.000Z";
+		data.window_end = "2026-12-20T02:00:00.000Z";
+		data.total_online_seconds = 86400;
+		data.tracked_seconds = 86400;
+		data.tracked_days = 1;
+		data.tracked_online_rate = 100;
+		data.daily = [
+			{ date: "2026-11-20", online_seconds: 0 },
+			{ date: "2026-11-21", online_seconds: 0 },
+			{ date: "2026-12-20", online_seconds: 86400 },
+		];
+		data.daily_summary = [
+			{ date: "2026-11-21", online_seconds: 0, tracked_seconds: 0 },
+			{ date: "2026-12-20", online_seconds: 86400, tracked_seconds: 86400 },
+		];
+		data.periods = [
+			{
+				start: "2026-12-19T16:00:00.000Z",
+				end: "2026-12-20T02:00:00.000Z",
+				ongoing: true,
+			},
+		];
+		apiMocks.fetchServerOnlineHistory.mockResolvedValue({
+			success: true,
+			data,
+		});
+
+		renderWithQuery(<ServerDetailOnlineHistory server_id="7" />);
+		await screen.findByTestId("daily-overview-strip");
+
+		const bars = screen.getAllByTestId("daily-overview-bar");
+		expect(bars[0]).toHaveAttribute("aria-label", "2026-11-20 暂无统计记录");
+		await user.click(bars[0]);
+		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
+			"暂无统计记录",
+		);
 	});
 });

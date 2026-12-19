@@ -110,22 +110,62 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		utcPeriods[i] = model.OnlinePeriod{Start: p.Start.UTC(), End: p.End.UTC(), Ongoing: p.Ongoing}
 	}
 
+	// 计算有效统计口径（排除早于系统开始记录或服务器创建前的空白天，避免将未记录期算作离线）
+	loc := singleton.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	summaryWindowStart := model.OnlineSummaryWindowStart(now, days, loc)
+	globalEarliest := singleton.OnlineHistoryShared.EarliestSessionStart()
+	dataStart := resolveServerDataStart(server, sessions, globalEarliest, summaryWindowStart)
+	summaryPeriods := model.ClipOnlineSessions(sessions, summaryWindowStart, windowEnd)
+	dailySummary, _, trackedSeconds, trackedDays, trackedRate := model.BuildDailyOnlineSummary(
+		summaryPeriods, now, days, loc, dataStart,
+	)
+
 	return &model.OnlineHistoryResponse{
 		ServerID:           serverID,
 		ServerName:         server.Name,
 		Days:               days,
 		MaxDays:            maxDays,
-		Timezone:           singleton.Loc.String(),
-		TzOffset:           tzOffsetSeconds(now, singleton.Loc),
+		Timezone:           loc.String(),
+		TzOffset:           tzOffsetSeconds(now, loc),
 		WindowStart:        windowStart.UTC(),
 		WindowEnd:          windowEnd.UTC(),
 		TotalOnlineSeconds: totalSeconds,
 		OnlineRate:         onlineRate,
+		TrackedSeconds:     trackedSeconds,
+		TrackedDays:        trackedDays,
+		TrackedOnlineRate:  trackedRate,
 		CurrentlyOnline:    currentlyOnline,
 		LastActive:         lastActive,
 		Periods:            utcPeriods,
 		Daily:              daily,
+		DailySummary:       dailySummary,
 	}, nil
+}
+
+func resolveServerDataStart(srv *model.Server, sessions []model.OnlineSession, globalEarliest, windowStart time.Time) time.Time {
+	var dataStart time.Time
+	if !globalEarliest.IsZero() {
+		dataStart = globalEarliest.UTC()
+	}
+	if srv != nil && !srv.CreatedAt.IsZero() {
+		createdUTC := srv.CreatedAt.UTC()
+		if dataStart.IsZero() || createdUTC.After(dataStart) {
+			dataStart = createdUTC
+		}
+	}
+	if len(sessions) > 0 {
+		firstSess := sessions[0].StartedAt.UTC()
+		if dataStart.IsZero() || firstSess.Before(dataStart) {
+			dataStart = firstSess
+		}
+	}
+	if !dataStart.IsZero() && dataStart.Before(windowStart) {
+		dataStart = windowStart
+	}
+	return dataStart
 }
 
 // Get batched online rate summary for all visible servers (homepage 30-day pill bars).
@@ -232,25 +272,7 @@ func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) 
 
 		// 计算该台服务器的有效统计起点：
 		// 早于该时刻的日期不计入分母（前端以中性灰显示“暂无统计”），避免误判为离线。
-		var dataStart time.Time
-		if !globalEarliest.IsZero() {
-			dataStart = globalEarliest
-		}
-		if !srv.CreatedAt.IsZero() {
-			createdUTC := srv.CreatedAt.UTC()
-			if dataStart.IsZero() || createdUTC.After(dataStart) {
-				dataStart = createdUTC
-			}
-		}
-		if len(sessions) > 0 {
-			firstSess := sessions[0].StartedAt.UTC()
-			if dataStart.IsZero() || firstSess.Before(dataStart) {
-				dataStart = firstSess
-			}
-		}
-		if !dataStart.IsZero() && dataStart.Before(windowStart) {
-			dataStart = windowStart
-		}
+		dataStart := resolveServerDataStart(srv, sessions, globalEarliest, windowStart)
 
 		daily, totalOnline, totalTracked, trackedDays, rate := model.BuildDailyOnlineSummary(
 			periods, now, days, loc, dataStart,

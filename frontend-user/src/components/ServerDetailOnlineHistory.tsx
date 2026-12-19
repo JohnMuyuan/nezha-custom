@@ -250,6 +250,11 @@ export default function ServerDetailOnlineHistory({
 	const [days, setDays] = useState(DAY_OPTIONS[0]);
 	const [guestMaxDays, setGuestMaxDays] = useState<number | null>(null);
 	const [periodMode, setPeriodMode] = useState<PeriodMode>("online");
+	const [dailyViewMode, setDailyViewMode] = useState<"overview" | "list">(
+		"overview",
+	);
+	const [selectedDate, setSelectedDate] = useState<string | null>(null);
+	const [onlyIssueDays, setOnlyIssueDays] = useState(false);
 	const [visibleDays, setVisibleDays] = useState(PERIODS_INITIAL_DAYS);
 	// 桌面为四列，手机为两行指标，两端统一使用在线率进度条。
 	const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -328,13 +333,224 @@ export default function ServerDetailOnlineHistory({
 				"second",
 			)
 		: 0;
+	const hasTrackedSummary =
+		online?.tracked_online_rate != null && (online?.tracked_seconds ?? 0) > 0;
+	const displayOnlineRate = hasTrackedSummary
+		? (online.tracked_online_rate ?? online.online_rate)
+		: (online?.online_rate ?? 0);
+	const effectiveWindowSeconds = hasTrackedSummary
+		? (online.tracked_seconds ?? windowSeconds)
+		: windowSeconds;
 	const offlineSeconds = Math.max(
 		0,
-		windowSeconds - (online?.total_online_seconds ?? 0),
+		effectiveWindowSeconds - (online?.total_online_seconds ?? 0),
 	);
 	const windowRange = online
 		? `${panelDay(online.window_start, tz).format("MM-DD")} – ${panelDay(online.window_end, tz).format("MM-DD")}`
 		: "";
+	const trackedRangeLabel =
+		hasTrackedSummary &&
+		online?.tracked_days &&
+		online.tracked_days < online.days
+			? `有效统计 ${online.tracked_days} 天`
+			: windowRange;
+
+	const summaryMeta = useMemo(() => {
+		const map = new Map<
+			string,
+			{ online_seconds: number; tracked_seconds: number }
+		>();
+		const list = online?.daily_summary ?? [];
+		for (const item of list) {
+			map.set(item.date, item);
+		}
+		return {
+			map,
+			earliestDate: list[0]?.date ?? null,
+			earliestTracked: list[0]?.tracked_seconds ?? null,
+		};
+	}, [online?.daily_summary]);
+
+	const useMultiDayOverview = dailyRows.length > 2;
+	const activeDailyRow = useMemo(() => {
+		if (dailyRows.length === 0) return null;
+		if (selectedDate) {
+			const match = dailyRows.find((d) => d.date === selectedDate);
+			if (match) return match;
+		}
+		return dailyRows[dailyRows.length - 1];
+	}, [dailyRows, selectedDate]);
+
+	const getRowStats = (day: (typeof dailyRows)[number]) => {
+		const s = summaryMeta.map.get(day.date);
+		if (s) {
+			if (s.tracked_seconds <= 0) {
+				return { tracked: 0, online: 0, rate: null as number | null };
+			}
+			const r = Math.min(
+				100,
+				Math.max(0, (s.online_seconds / s.tracked_seconds) * 100),
+			);
+			return { tracked: s.tracked_seconds, online: s.online_seconds, rate: r };
+		}
+		// 窗口最左端可能跨越前一个自然日（如 30d 返回 31 个自然日，而 daily_summary 为 30 天）：
+		// 若该日无在线记录且后续首日仍未开始统计，则同样归为“未记录”而非 0% 断线。
+		if (
+			summaryMeta.map.size > 0 &&
+			day.online_seconds === 0 &&
+			summaryMeta.earliestDate &&
+			day.date < summaryMeta.earliestDate &&
+			summaryMeta.earliestTracked === 0
+		) {
+			return { tracked: 0, online: 0, rate: null as number | null };
+		}
+		if (day.window.seconds <= 0) {
+			return { tracked: 0, online: 0, rate: null as number | null };
+		}
+		const r = Math.min(
+			100,
+			Math.max(0, (day.online_seconds / day.window.seconds) * 100),
+		);
+		return {
+			tracked: day.window.seconds,
+			online: day.online_seconds,
+			rate: r,
+		};
+	};
+
+	const renderDailyTimelineCard = (day: (typeof dailyRows)[number]) => {
+		const segments = day.segments;
+		const stats = getRowStats(day);
+		return (
+			<div
+				key={day.date}
+				data-testid="daily-online-day"
+				className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-muted/40 px-3 py-2.5 dark:bg-muted/20"
+			>
+				<div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+					<div className="flex items-center gap-2">
+						<span className="font-medium text-foreground tabular-nums">
+							{day.date}
+						</span>
+						{useMultiDayOverview && (
+							<span
+								className={cn(
+									"font-semibold tabular-nums",
+									stats.rate === null
+										? "text-muted-foreground"
+										: stats.rate >= 99
+											? "text-[#16965A] dark:text-[#34C07C]"
+											: stats.rate >= 95
+												? "text-[#C46E0A] dark:text-[#E5932E]"
+												: "text-[#D63030] dark:text-[#EA5B5B]",
+								)}
+							>
+								{stats.rate === null
+									? "暂无统计记录"
+									: stats.rate >= 99.95
+										? "100%"
+										: `${stats.rate.toFixed(1)}%`}
+							</span>
+						)}
+					</div>
+					<span className="text-muted-foreground tabular-nums">
+						{stats.rate === null && useMultiDayOverview
+							? "早于在线统计启动时间（不计入离线）"
+							: formatDuration(day.online_seconds)}
+					</span>
+				</div>
+				<div className="relative">
+					<div className="relative h-2 overflow-hidden rounded-full bg-stone-200/70 dark:bg-stone-700">
+						<WindowShade
+							left={0}
+							width={day.window.leftPct}
+							striped
+							label={t("serverOnlineHistory.outsideWindow")}
+						/>
+						<WindowShade
+							left={day.window.rightPct}
+							width={100 - day.window.rightPct}
+							label={t("serverOnlineHistory.notYetRecorded")}
+						/>
+						{segments.map((segment) => (
+							<Tooltip key={`${segment.leftPct}-${segment.period.start}`}>
+								<TooltipTrigger asChild>
+									<div
+										data-testid="online-segment"
+										className={cn(
+											"absolute inset-y-0 cursor-pointer rounded-full bg-[#16965A]/90 transition-colors hover:bg-[#16965A] dark:bg-[#1FA365]/90",
+											segment.live && "bg-[#16965A] dark:bg-[#1FA365]",
+										)}
+										style={{
+											left: `${segment.leftPct}%`,
+											width: `${segment.widthPct}%`,
+											minWidth: 2,
+										}}
+									/>
+								</TooltipTrigger>
+								<TooltipContent className="px-2 py-1">
+									<div className="flex flex-col gap-0.5">
+										<span>
+											{segment.segStart.format("HH:mm:ss")}
+											{" → "}
+											{segment.live
+												? t("serverOnlineHistory.ongoing")
+												: formatPeriodMoment(
+														segment.segEnd,
+														segment.segStart,
+														tz,
+														true,
+													)}
+										</span>
+										<span className="text-muted-foreground">
+											{formatDuration(segment.elapsedSeconds)}
+										</span>
+									</div>
+								</TooltipContent>
+							</Tooltip>
+						))}
+						{[25, 50, 75].map((position) => (
+							<span
+								key={position}
+								aria-hidden
+								className="pointer-events-none absolute inset-y-0 w-px bg-foreground/15"
+								style={{ left: `${position}%` }}
+							/>
+						))}
+					</div>
+					{day.window.seconds > 0 &&
+						day.window.rightPct > 0 &&
+						day.window.rightPct < 100 && (
+							<Tooltip>
+								<TooltipTrigger asChild>
+									<button
+										type="button"
+										data-testid="data-cutoff"
+										aria-label={`${t("serverOnlineHistory.dataCutoff")} ${day.window.end.format("HH:mm:ss")}`}
+										className="absolute -top-0.5 -bottom-0.5 w-px bg-stone-500 dark:bg-stone-400"
+										style={{ left: `${day.window.rightPct}%` }}
+									>
+										<span className="absolute -top-0.5 left-1/2 size-1.5 -translate-x-1/2 rounded-full bg-stone-500 dark:bg-stone-400" />
+									</button>
+								</TooltipTrigger>
+								<TooltipContent>
+									{t("serverOnlineHistory.dataCutoff")}{" "}
+									{day.window.end.format("HH:mm:ss")}
+								</TooltipContent>
+							</Tooltip>
+						)}
+				</div>
+				<div
+					aria-hidden
+					className="flex justify-between text-[9px] leading-none text-muted-foreground tabular-nums"
+				>
+					{[0, 6, 12, 18, 24].map((hour) => (
+						<span key={hour}>{hour}</span>
+					))}
+				</div>
+			</div>
+		);
+	};
 
 	if (isPending) {
 		return <OnlineHistorySkeleton days={days} />;
@@ -368,6 +584,7 @@ export default function ServerDetailOnlineHistory({
 					maxDays={guestMaxDays ?? online?.max_days ?? DAY_OPTIONS[2]}
 					onDaysChange={(nextDays) => {
 						setDays(nextDays);
+						setSelectedDate(null);
 						setVisibleDays(PERIODS_INITIAL_DAYS);
 					}}
 				/>
@@ -388,27 +605,43 @@ export default function ServerDetailOnlineHistory({
 								<SummaryMetric
 									label={t("serverOnlineHistory.onlineRate")}
 									footer={
-										<div className="h-1 w-20 overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
-											<div
-												className="h-full rounded-full bg-green-500"
-												style={{
-													width: `${Math.min(100, Math.max(0, online.online_rate))}%`,
-												}}
-											/>
+										<div className="flex flex-col items-center gap-1">
+											<div className="h-1 w-20 overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
+												<div
+													className={cn(
+														"h-full rounded-full",
+														displayOnlineRate >= 95
+															? "bg-[#16965A] dark:bg-[#1FA365]"
+															: displayOnlineRate >= 80
+																? "bg-[#C46E0A] dark:bg-[#D4801E]"
+																: "bg-[#D63030] dark:bg-[#DE4848]",
+													)}
+													style={{
+														width: `${Math.min(100, Math.max(0, displayOnlineRate))}%`,
+													}}
+												/>
+											</div>
+											{hasTrackedSummary &&
+												online.tracked_days &&
+												online.tracked_days < online.days && (
+													<span className="text-[11px] leading-4 text-muted-foreground tabular-nums">
+														{trackedRangeLabel}
+													</span>
+												)}
 										</div>
 									}
 								>
-									{online.online_rate.toFixed(1)}%
+									{displayOnlineRate.toFixed(1)}%
 								</SummaryMetric>
 								<SummaryMetric
 									label={t("serverOnlineHistory.totalOnline")}
-									footer={windowRange}
+									footer={trackedRangeLabel}
 								>
 									{formatDuration(online.total_online_seconds)}
 								</SummaryMetric>
 								<SummaryMetric
 									label={t("serverOnlineHistory.totalOffline")}
-									footer={windowRange}
+									footer={trackedRangeLabel}
 								>
 									{formatDuration(offlineSeconds)}
 								</SummaryMetric>
@@ -434,19 +667,26 @@ export default function ServerDetailOnlineHistory({
 										</SummaryLabel>
 										<div className="flex min-w-0 flex-col items-center justify-center gap-1.5">
 											<span className="shrink-0 text-2xl font-medium leading-7 tracking-tight tabular-nums">
-												{online.online_rate.toFixed(1)}%
+												{displayOnlineRate.toFixed(1)}%
 											</span>
 											<div className="h-1 w-20 overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
 												<div
-													className="h-full rounded-full bg-green-500"
+													className={cn(
+														"h-full rounded-full",
+														displayOnlineRate >= 95
+															? "bg-[#16965A] dark:bg-[#1FA365]"
+															: displayOnlineRate >= 80
+																? "bg-[#C46E0A] dark:bg-[#D4801E]"
+																: "bg-[#D63030] dark:bg-[#DE4848]",
+													)}
 													style={{
-														width: `${Math.min(100, Math.max(0, online.online_rate))}%`,
+														width: `${Math.min(100, Math.max(0, displayOnlineRate))}%`,
 													}}
 												/>
 											</div>
 										</div>
 										<span className="text-[11px] leading-4 text-muted-foreground tabular-nums">
-											{windowRange}
+											{trackedRangeLabel}
 										</span>
 									</div>
 									<div className="flex min-w-0 flex-col items-center justify-center gap-1.5 text-center">
@@ -486,128 +726,214 @@ export default function ServerDetailOnlineHistory({
 			<Card className={cn({ "bg-card/70": customBackgroundImage })}>
 				<CardContent className="px-4 py-3 sm:px-5">
 					<div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-						<p className="text-base font-medium">
-							{t("serverOnlineHistory.dailyOnline")}
-						</p>
-						{/* 面板时区下的 0:00–24:00 挂钟轴 */}
-						<span className="text-[11px] leading-4 text-muted-foreground tabular-nums">
-							0:00 – 24:00{tz ? ` · ${tz}` : ""}
-						</span>
+						<div className="flex flex-wrap items-baseline gap-2">
+							<p className="text-base font-medium">
+								{t("serverOnlineHistory.dailyOnline")}
+							</p>
+							{/* 面板时区下的 0:00–24:00 挂钟轴 */}
+							<span className="text-[11px] leading-4 text-muted-foreground tabular-nums">
+								0:00 – 24:00{tz ? ` · ${tz}` : ""}
+							</span>
+						</div>
+						{useMultiDayOverview && (
+							<div className="inline-flex items-center gap-0.5 rounded-[7px] bg-stone-100 p-0.5 text-xs dark:bg-stone-800">
+								<button
+									type="button"
+									onClick={() => setDailyViewMode("overview")}
+									className={cn(
+										"cursor-pointer rounded-[5px] px-2.5 py-1 font-medium transition-colors",
+										dailyViewMode === "overview"
+											? "bg-white text-foreground shadow-xs dark:bg-stone-700"
+											: "text-muted-foreground hover:text-foreground",
+									)}
+								>
+									总览 + 单日时间轴
+								</button>
+								<button
+									type="button"
+									onClick={() => setDailyViewMode("list")}
+									className={cn(
+										"cursor-pointer rounded-[5px] px-2.5 py-1 font-medium transition-colors",
+										dailyViewMode === "list"
+											? "bg-white text-foreground shadow-xs dark:bg-stone-700"
+											: "text-muted-foreground hover:text-foreground",
+									)}
+								>
+									紧凑列表
+								</button>
+							</div>
+						)}
 					</div>
 					<TooltipProvider delayDuration={100}>
-						{/* 宽屏两列一行两日；末行为奇数时占满整行 */}
-						<div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 md:[&>*:last-child:nth-child(odd)]:col-span-2">
-							{dailyRows.map((day) => {
-								const segments = day.segments;
-								return (
+						{!useMultiDayOverview ? (
+							<div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 md:[&>*:last-child:nth-child(odd)]:col-span-2">
+								{dailyRows.map((day) => renderDailyTimelineCard(day))}
+							</div>
+						) : dailyViewMode === "overview" ? (
+							<div className="mt-3 space-y-3">
+								{/* 低饱和哑光多日竖条，点击任意一天展开下方单日 24h 时间轴 */}
+								<div className="space-y-1.5">
 									<div
-										key={day.date}
-										data-testid="daily-online-day"
-										className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-muted/40 px-2.5 py-2 dark:bg-muted/20"
+										className="flex h-8 items-stretch gap-[4px] sm:gap-[8px]"
+										data-testid="daily-overview-strip"
 									>
-										<div className="flex items-baseline justify-between gap-2 text-xs">
-											<span className="text-foreground tabular-nums">
-												{day.date}
+										{dailyRows.map((day) => {
+											const stats = getRowStats(day);
+											const isSelected = activeDailyRow?.date === day.date;
+											const barCls =
+												stats.rate === null
+													? "bg-stone-200/85 dark:bg-stone-800"
+													: stats.rate >= 99
+														? "bg-[#16965A] dark:bg-[#1FA365]"
+														: stats.rate >= 95
+															? "bg-[#C46E0A] dark:bg-[#D4801E]"
+															: "bg-[#D63030] dark:bg-[#DE4848]";
+											return (
+												<Tooltip key={day.date}>
+													<TooltipTrigger asChild>
+														<button
+															type="button"
+															data-testid="daily-overview-bar"
+															aria-label={`${day.date} ${stats.rate === null ? "暂无统计记录" : `${stats.rate.toFixed(1)}%`}`}
+															aria-pressed={isSelected}
+															onClick={() => setSelectedDate(day.date)}
+															className={cn(
+																"flex-1 cursor-pointer rounded-[2.5px] transition-transform duration-150 hover:scale-y-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
+																barCls,
+																isSelected &&
+																	"scale-y-105 ring-2 ring-foreground ring-offset-1 ring-offset-card",
+															)}
+														/>
+													</TooltipTrigger>
+													<TooltipContent className="rounded-[10px] px-3 py-2 text-xs">
+														<p className="mb-0.5 font-medium tabular-nums">
+															{day.date}
+														</p>
+														{stats.rate === null ? (
+															<p className="text-[11px] text-muted-foreground">
+																暂无统计记录
+															</p>
+														) : (
+															<p className="text-[11px] text-muted-foreground tabular-nums">
+																在线率{" "}
+																<span className="font-semibold text-foreground">
+																	{stats.rate >= 99.95
+																		? "100%"
+																		: `${stats.rate.toFixed(1)}%`}
+																</span>{" "}
+																· {formatDuration(day.online_seconds)}
+															</p>
+														)}
+													</TooltipContent>
+												</Tooltip>
+											);
+										})}
+									</div>
+									<div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+										<span>{dailyRows[0]?.date}</span>
+										<span className="hidden items-center gap-3 sm:inline-flex">
+											<span className="inline-flex items-center gap-1">
+												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#16965A] dark:bg-[#1FA365]" />
+												正常
 											</span>
-											<span className="text-muted-foreground tabular-nums">
-												{formatDuration(day.online_seconds)}
+											<span className="inline-flex items-center gap-1">
+												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#C46E0A] dark:bg-[#D4801E]" />
+												波动
 											</span>
-										</div>
-										<div className="relative">
-											<div className="relative h-2 overflow-hidden rounded-full bg-stone-200/70 dark:bg-stone-700">
-												<WindowShade
-													left={0}
-													width={day.window.leftPct}
-													striped
-													label={t("serverOnlineHistory.outsideWindow")}
-												/>
-												<WindowShade
-													left={day.window.rightPct}
-													width={100 - day.window.rightPct}
-													label={t("serverOnlineHistory.notYetRecorded")}
-												/>
-												{segments.map((segment) => (
-													<Tooltip
-														key={`${segment.leftPct}-${segment.period.start}`}
-													>
-														<TooltipTrigger asChild>
-															<div
-																data-testid="online-segment"
-																className={cn(
-																	"absolute inset-y-0 cursor-pointer rounded-full bg-green-500/90 transition-colors hover:bg-green-600",
-																	segment.live && "bg-green-500",
-																)}
+											<span className="inline-flex items-center gap-1">
+												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#D63030] dark:bg-[#DE4848]" />
+												断线
+											</span>
+											<span className="inline-flex items-center gap-1">
+												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-stone-200 dark:bg-stone-700" />
+												未记录
+											</span>
+										</span>
+										<span>
+											{dailyRows[dailyRows.length - 1]?.date}（点击竖条切换单日明细）
+										</span>
+									</div>
+								</div>
+								{activeDailyRow && renderDailyTimelineCard(activeDailyRow)}
+							</div>
+						) : (
+							<div className="mt-3 space-y-2">
+								<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+									<span>
+										已自动隐藏早于统计起点的空白日期，点击任意行可查看单日详情
+									</span>
+									<label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
+										<input
+											type="checkbox"
+											checked={onlyIssueDays}
+											onChange={(e) => setOnlyIssueDays(e.target.checked)}
+											className="accent-primary"
+										/>
+										仅看有波动的日期
+									</label>
+								</div>
+								<div className="divide-y divide-stone-100 dark:divide-stone-800">
+									{[...dailyRows]
+										.reverse()
+										.filter((day) => {
+											const st = getRowStats(day);
+											if (st.rate === null) return false;
+											if (onlyIssueDays && st.rate >= 99.9) return false;
+											return true;
+										})
+										.map((day) => {
+											const st = getRowStats(day);
+											return (
+												<button
+													key={day.date}
+													type="button"
+													onClick={() => {
+														setSelectedDate(day.date);
+														setDailyViewMode("overview");
+													}}
+													className="flex w-full cursor-pointer items-center gap-3 rounded px-1 py-2 text-left text-xs transition-colors hover:bg-muted/50"
+												>
+													<span className="w-24 shrink-0 font-medium text-foreground tabular-nums">
+														{day.date}
+													</span>
+													<div className="relative h-2 flex-1 overflow-hidden rounded-full bg-stone-200/70 dark:bg-stone-700">
+														{day.segments.map((seg) => (
+															<span
+																key={`${seg.leftPct}-${seg.period.start}`}
+																className="absolute inset-y-0 rounded-full bg-[#16965A]/90 dark:bg-[#1FA365]/90"
 																style={{
-																	left: `${segment.leftPct}%`,
-																	width: `${segment.widthPct}%`,
+																	left: `${seg.leftPct}%`,
+																	width: `${seg.widthPct}%`,
 																	minWidth: 2,
 																}}
 															/>
-														</TooltipTrigger>
-														<TooltipContent className="px-2 py-1">
-															<div className="flex flex-col gap-0.5">
-																<span>
-																	{segment.segStart.format("HH:mm:ss")}
-																	{" → "}
-																	{segment.live
-																		? t("serverOnlineHistory.ongoing")
-																		: formatPeriodMoment(
-																				segment.segEnd,
-																				segment.segStart,
-																				tz,
-																				true,
-																			)}
-																</span>
-																<span className="text-muted-foreground">
-																	{formatDuration(segment.elapsedSeconds)}
-																</span>
-															</div>
-														</TooltipContent>
-													</Tooltip>
-												))}
-												{[25, 50, 75].map((position) => (
+														))}
+													</div>
+													<span className="w-16 shrink-0 text-right text-muted-foreground tabular-nums">
+														{formatDuration(day.online_seconds)}
+													</span>
 													<span
-														key={position}
-														aria-hidden
-														className="pointer-events-none absolute inset-y-0 w-px bg-foreground/15"
-														style={{ left: `${position}%` }}
-													/>
-												))}
-											</div>
-											{day.window.seconds > 0 &&
-												day.window.rightPct > 0 &&
-												day.window.rightPct < 100 && (
-													<Tooltip>
-														<TooltipTrigger asChild>
-															<button
-																type="button"
-																data-testid="data-cutoff"
-																aria-label={`${t("serverOnlineHistory.dataCutoff")} ${day.window.end.format("HH:mm:ss")}`}
-																className="absolute -top-0.5 -bottom-0.5 w-px bg-stone-500 dark:bg-stone-400"
-																style={{ left: `${day.window.rightPct}%` }}
-															>
-																<span className="absolute -top-0.5 left-1/2 size-1.5 -translate-x-1/2 rounded-full bg-stone-500 dark:bg-stone-400" />
-															</button>
-														</TooltipTrigger>
-														<TooltipContent>
-															{t("serverOnlineHistory.dataCutoff")}{" "}
-															{day.window.end.format("HH:mm:ss")}
-														</TooltipContent>
-													</Tooltip>
-												)}
-										</div>
-										<div
-											aria-hidden
-											className="flex justify-between text-[9px] leading-none text-muted-foreground tabular-nums"
-										>
-											{[0, 6, 12, 18, 24].map((hour) => (
-												<span key={hour}>{hour}</span>
-											))}
-										</div>
-									</div>
-								);
-							})}
-						</div>
+														className={cn(
+															"w-12 shrink-0 text-right font-semibold tabular-nums",
+															st.rate !== null && st.rate >= 99
+																? "text-[#16965A] dark:text-[#34C07C]"
+																: st.rate !== null && st.rate >= 95
+																	? "text-[#C46E0A] dark:text-[#E5932E]"
+																	: "text-[#D63030] dark:text-[#EA5B5B]",
+														)}
+													>
+														{st.rate !== null
+															? st.rate >= 99.95
+																? "100%"
+																: `${st.rate.toFixed(1)}%`
+															: "--"}
+													</span>
+												</button>
+											);
+										})}
+								</div>
+							</div>
+						)}
 						<div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted-foreground">
 							<span className="inline-flex items-center gap-1.5">
 								<span

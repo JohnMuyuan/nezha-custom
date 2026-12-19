@@ -21,7 +21,6 @@ import { buildServerSeqMap, formatServerIdHint, getServerSeq } from "@/lib/serve
 import {
     AlertTriangle,
     BellRing,
-    CalendarClock,
     CheckCircle2,
     Clock,
     Eye,
@@ -376,17 +375,14 @@ export default function ExpiryNotifyPage() {
     }
 
     return (
-        <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+        <div className="mx-auto max-w-7xl space-y-6 px-3 pb-10">
             {/* Header Bar */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                    <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
-                        <CalendarClock className="h-6 w-6 text-primary" aria-hidden="true" />
-                        <span>服务器到期聚合提醒中心</span>
-                    </h1>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                        自动读取各服务器公开备注中的到期日与账单周期，按设定窗口将多台临期服务器
-                        <strong>聚合成同一封邮件与同一条 Telegram 消息</strong>推送，拒绝刷屏。
+                    <h1 className="text-3xl font-bold tracking-tight">到期提醒</h1>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                        自动读取各服务器公开备注中的到期日与账单周期，按设定窗口将多台临期服务器聚合成同一封邮件与同一条
+                        Telegram 消息推送。
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

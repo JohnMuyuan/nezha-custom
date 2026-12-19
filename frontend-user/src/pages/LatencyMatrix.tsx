@@ -5,12 +5,9 @@ import {
 	ArrowLeft,
 	ExternalLink,
 	Flame,
-	Gauge,
 	Pin,
 	RefreshCw,
 	Search,
-	ShieldCheck,
-	Trophy,
 	Waves,
 	Zap,
 } from "lucide-react";
@@ -401,10 +398,10 @@ export default function LatencyMatrix() {
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">
-					{/* Period selector */}
+					{/* Period selector — native Nezha stone pill style */}
 					<fieldset
 						aria-label={t("latencyMatrix.periodLabel", "统计时间窗口")}
-						className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-muted/70 p-0.5"
+						className="inline-flex items-center gap-0.5 rounded-[50px] bg-stone-100 p-[3px] dark:bg-stone-800"
 					>
 						{periodOptions.map((opt) => {
 							const active = period === opt.value;
@@ -417,8 +414,8 @@ export default function LatencyMatrix() {
 									className={cn(
 										"inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
 										active
-											? "bg-card text-foreground shadow-2xs"
-											: "text-muted-foreground hover:text-foreground",
+											? "bg-white text-foreground shadow-sm dark:bg-stone-700"
+											: "text-stone-500 hover:text-foreground dark:text-stone-400",
 									)}
 								>
 									<span>{opt.label}</span>
@@ -432,17 +429,17 @@ export default function LatencyMatrix() {
 						aria-pressed={autoRefresh}
 						onClick={() => setAutoRefresh((v) => !v)}
 						className={cn(
-							"inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+							"inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-card px-3 py-1.5 text-xs font-medium transition-colors dark:border-stone-800",
 							autoRefresh
-								? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-								: "border-border bg-card text-muted-foreground hover:text-foreground",
+								? "text-foreground"
+								: "text-muted-foreground hover:text-foreground",
 						)}
 					>
 						<span
 							aria-hidden="true"
 							className={cn(
-								"h-1.5 w-1.5 rounded-full",
-								autoRefresh ? "bg-emerald-500" : "bg-muted-foreground/50",
+								"h-2 w-2 rounded-full",
+								autoRefresh ? "bg-green-500" : "bg-stone-400 dark:bg-stone-600",
 							)}
 						/>
 						<span>
@@ -506,7 +503,7 @@ export default function LatencyMatrix() {
 				</div>
 			) : (
 				<>
-					{/* 4-Card Instant Insight KPI Strip */}
+					{/* 4-Card Insight KPI Strip — Native Nezha ServerOverview style */}
 					<section
 						aria-label={t("latencyMatrix.highlightsLabel", "节点延迟与稳定性摘要")}
 						className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
@@ -514,31 +511,26 @@ export default function LatencyMatrix() {
 						{/* Fastest Server */}
 						<Card
 							className={cn(
-								"border-emerald-500/30 shadow-2xs",
-								customBackgroundImage && "bg-card/85 backdrop-blur-md",
+								"transition-all hover:ring-green-500 dark:hover:ring-green-600",
+								customBackgroundImage && "bg-card/70",
 							)}
 						>
-							<CardContent className="flex flex-col justify-between gap-2 p-4">
-								<div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-									<span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-										<Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-										{t("latencyMatrix.fastestServer", "延迟最低节点")}
-									</span>
-									<span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-										AVG
-									</span>
+							<CardContent className="flex flex-col justify-between gap-1.5 px-5 py-3.5">
+								<div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+									<span className="h-2 w-2 rounded-full bg-green-500" />
+									<span>{t("latencyMatrix.fastestServer", "延迟最低节点")}</span>
 								</div>
 								{highlights.fastest ? (
 									<>
 										<Link
 											to={`/server/${highlights.fastest.id}`}
-											className="flex items-center gap-1.5 truncate text-sm font-bold text-foreground hover:underline"
+											className="flex items-center gap-1.5 truncate text-sm font-semibold text-foreground hover:underline"
 										>
 											<ServerFlag country_code={highlights.fastest.country_code} />
 											<span className="truncate">{highlights.fastest.name}</span>
 										</Link>
 										<div className="flex items-baseline justify-between gap-2 tabular-nums">
-											<span className="text-xl font-bold text-emerald-700 dark:text-emerald-400">
+											<span className="text-lg font-semibold text-green-600 dark:text-green-400">
 												{formatMs(highlights.fastest.avg_ms)}
 											</span>
 											<span className="text-[11px] text-muted-foreground">
@@ -556,25 +548,20 @@ export default function LatencyMatrix() {
 						{/* Most Stable Server */}
 						<Card
 							className={cn(
-								"border-sky-500/30 shadow-2xs",
-								customBackgroundImage && "bg-card/85 backdrop-blur-md",
+								"transition-all hover:ring-blue-500 dark:hover:ring-blue-600",
+								customBackgroundImage && "bg-card/70",
 							)}
 						>
-							<CardContent className="flex flex-col justify-between gap-2 p-4">
-								<div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-									<span className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-400">
-										<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-										{t("latencyMatrix.mostStableServer", "最稳定节点")}
-									</span>
-									<span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-										SCORE
-									</span>
+							<CardContent className="flex flex-col justify-between gap-1.5 px-5 py-3.5">
+								<div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+									<span className="h-2 w-2 rounded-full bg-blue-500" />
+									<span>{t("latencyMatrix.mostStableServer", "最稳定节点")}</span>
 								</div>
 								{highlights.mostStable ? (
 									<>
 										<Link
 											to={`/server/${highlights.mostStable.id}`}
-											className="flex items-center gap-1.5 truncate text-sm font-bold text-foreground hover:underline"
+											className="flex items-center gap-1.5 truncate text-sm font-semibold text-foreground hover:underline"
 										>
 											<ServerFlag
 												country_code={highlights.mostStable.country_code}
@@ -584,9 +571,9 @@ export default function LatencyMatrix() {
 											</span>
 										</Link>
 										<div className="flex items-baseline justify-between gap-2 tabular-nums">
-											<span className="text-xl font-bold text-sky-700 dark:text-sky-400">
+											<span className="text-lg font-semibold text-foreground">
 												{highlights.mostStable.stability_score?.toFixed(1)}
-												<span className="ml-0.5 text-xs font-normal opacity-75">
+												<span className="ml-0.5 text-xs font-normal text-muted-foreground">
 													/100
 												</span>
 											</span>
@@ -605,25 +592,20 @@ export default function LatencyMatrix() {
 						{/* Most Unstable Server */}
 						<Card
 							className={cn(
-								"border-rose-500/35 shadow-2xs",
-								customBackgroundImage && "bg-card/85 backdrop-blur-md",
+								"transition-all hover:ring-red-500 dark:hover:ring-red-600",
+								customBackgroundImage && "bg-card/70",
 							)}
 						>
-							<CardContent className="flex flex-col justify-between gap-2 p-4">
-								<div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-									<span className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-400">
-										<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-										{t("latencyMatrix.mostUnstableServer", "最不稳定节点")}
-									</span>
-									<span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-										ALERT
-									</span>
+							<CardContent className="flex flex-col justify-between gap-1.5 px-5 py-3.5">
+								<div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+									<span className="h-2 w-2 rounded-full bg-red-500" />
+									<span>{t("latencyMatrix.mostUnstableServer", "最不稳定节点")}</span>
 								</div>
 								{highlights.mostUnstable ? (
 									<>
 										<Link
 											to={`/server/${highlights.mostUnstable.id}`}
-											className="flex items-center gap-1.5 truncate text-sm font-bold text-foreground hover:underline"
+											className="flex items-center gap-1.5 truncate text-sm font-semibold text-foreground hover:underline"
 										>
 											<ServerFlag
 												country_code={highlights.mostUnstable.country_code}
@@ -635,7 +617,7 @@ export default function LatencyMatrix() {
 										<div className="flex items-baseline justify-between gap-2 tabular-nums">
 											<span
 												className={cn(
-													"text-xl font-bold",
+													"text-lg font-semibold",
 													getStabilityMeta(
 														highlights.mostUnstable.stability_score,
 														true,
@@ -643,7 +625,7 @@ export default function LatencyMatrix() {
 												)}
 											>
 												{highlights.mostUnstable.stability_score?.toFixed(1)}
-												<span className="ml-0.5 text-xs font-normal opacity-75">
+												<span className="ml-0.5 text-xs font-normal text-muted-foreground">
 													/100
 												</span>
 											</span>
@@ -662,14 +644,14 @@ export default function LatencyMatrix() {
 						{/* Fleet Summary */}
 						<Card
 							className={cn(
-								"border-border/70 shadow-2xs",
-								customBackgroundImage && "bg-card/85 backdrop-blur-md",
+								"transition-all hover:ring-purple-500 dark:hover:ring-purple-600",
+								customBackgroundImage && "bg-card/70",
 							)}
 						>
-							<CardContent className="flex flex-col justify-between gap-2 p-4">
+							<CardContent className="flex flex-col justify-between gap-1.5 px-5 py-3.5">
 								<div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-									<span className="inline-flex items-center gap-1.5 text-foreground">
-										<Gauge className="h-3.5 w-3.5" aria-hidden="true" />
+									<span className="inline-flex items-center gap-2">
+										<span className="h-2 w-2 rounded-full bg-purple-500" />
 										{t("latencyMatrix.fleetSummary", "全局网络概况")}
 									</span>
 									<span className="text-[11px] tabular-nums">
@@ -677,7 +659,7 @@ export default function LatencyMatrix() {
 									</span>
 								</div>
 								<div className="flex items-baseline gap-2 tabular-nums">
-									<span className="text-xl font-bold text-foreground">
+									<span className="text-lg font-semibold text-foreground">
 										{formatMs(highlights.fleetAvgMs)}
 									</span>
 									<span className="text-xs text-muted-foreground">
@@ -690,15 +672,15 @@ export default function LatencyMatrix() {
 									</span>
 									<span
 										className={cn(
-											"inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold",
+											"font-medium",
 											highlights.unstableCount > 0
-												? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-												: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+												? "text-orange-500 dark:text-orange-400"
+												: "text-green-600 dark:text-green-400",
 										)}
 									>
 										{highlights.unstableCount > 0
-											? `▲ ${highlights.unstableCount} 台存在波动`
-											: "✓ 全线平稳"}
+											? `${highlights.unstableCount} 台存在波动`
+											: "全线平稳"}
 									</span>
 								</div>
 							</CardContent>

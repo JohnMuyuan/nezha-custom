@@ -91,7 +91,7 @@ describe("CardUptimeBar", () => {
 
 		const bar = await screen.findByTestId("card-uptime-bar");
 		expect(bar).toBeInTheDocument();
-		expect(screen.getByTestId("card-uptime-rate")).toHaveTextContent("97.12%");
+		expect(screen.getByTestId("card-uptime-rate")).toHaveTextContent("97.1%");
 		expect(screen.getByText(/已统计 20 天/)).toBeInTheDocument();
 
 		const pills = screen.getAllByTestId("card-uptime-pill");
@@ -109,7 +109,7 @@ describe("CardUptimeBar", () => {
 		fireEvent.mouseEnter(pills[20]);
 		const tooltip = screen.getByRole("tooltip");
 		expect(tooltip).toHaveTextContent("2026-12-21");
-		expect(tooltip).toHaveTextContent("96.06%");
+		expect(tooltip).toHaveTextContent("96.1%");
 
 		// Keyboard navigation and Escape dismiss
 		const slider = screen.getByRole("slider");

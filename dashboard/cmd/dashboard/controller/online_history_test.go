@@ -115,6 +115,10 @@ func TestGetServerOnlineHistoryDefaultsToConfiguredWindow(t *testing.T) {
 	require.Equal(t, 30, resp.MaxDays)
 	// 4 个会话全部落在 30 天窗口内
 	require.Len(t, resp.Periods, 4)
+	require.Len(t, resp.DailySummary, 30)
+	require.NotNil(t, resp.TrackedOnlineRate)
+	require.Greater(t, resp.TrackedSeconds, uint64(0))
+	require.Greater(t, resp.TrackedDays, 0)
 	require.True(t, resp.CurrentlyOnline)
 }
 

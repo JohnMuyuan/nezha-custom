@@ -459,11 +459,11 @@ export default function AgentRelayPage() {
     }
 
     return (
-        <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mx-auto max-w-7xl space-y-6 px-3 pb-10">
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                    <h1 className="text-2xl font-bold tracking-tight">中转路由管理</h1>
-                    <p className="mt-1 text-sm text-muted-foreground">
+                    <h1 className="text-3xl font-bold tracking-tight">中转路由</h1>
+                    <p className="mt-1 text-xs text-muted-foreground">
                         通过 Agent 自动部署独立{" "}
                         <code className="rounded bg-muted px-1 py-0.5 text-xs">nezha-relay</code>{" "}
                         服务，为弱网或国内节点指定中转线路；支持切换前预检、45
@@ -512,7 +512,7 @@ export default function AgentRelayPage() {
                 <Card>
                     <CardHeader className="pb-2">
                         <CardDescription>实际经由中转接入</CardDescription>
-                        <CardTitle className="text-2xl tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <CardTitle className="text-2xl tabular-nums">
                             {stats.actualRelayCount}
                         </CardTitle>
                     </CardHeader>

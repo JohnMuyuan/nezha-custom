@@ -69,27 +69,27 @@ import useSWR from "swr"
 
 const STARTER_PROMPTS = [
     {
-        badge: "📊 全群健康体检",
+        badge: "全群健康体检",
         title: "看看现在哪几台服务器负载、内存或硬盘最高",
         prompt: "帮我检查一下目前所有服务器的在线状态，重点看看 CPU、内存或硬盘占用最高的前 3 台小鸡，如果有偏高的上去看看是什么进程占用的。",
     },
     {
-        badge: "🐳 Docker 容器盘点",
+        badge: "Docker 容器盘点",
         title: "查看指定服务器上正在运行的所有容器",
         prompt: "帮我看看香港或主力服务器上都跑了哪些 Docker 容器，有没有重启异常或退出的容器？",
     },
     {
-        badge: "🔄 自动安全升级容器",
+        badge: "安全升级容器",
         title: "探明配置后拉取最新镜像并无缝重建容器",
         prompt: "帮我检查一下 [请改成你的机器名] 上的 [请改成容器名] 容器是怎么部署的（Compose 还是 docker run），帮我拉取最新镜像安全升级并确认新容器正常启动。",
     },
     {
-        badge: "🧹 磁盘空间瘦身",
+        badge: "磁盘空间瘦身",
         title: "排查大体积日志与悬空镜像并安全清理",
         prompt: "帮我找一下目前硬盘占用率最高的那台在线服务器，上去看看是哪里的日志或 Docker 镜像占满了，安全清理一下悬空镜像和过期系统日志并汇报释放了多少空间。",
     },
     {
-        badge: "🚨 安全与入侵大体检",
+        badge: "安全与入侵体检",
         title: "核查陌生 SSH 登录、后门公钥、定时任务与异常外连",
         prompt: "帮我对主力在线服务器做一次安全入侵大排查：检查最近的 SSH 登录来源 IP、/root/.ssh/authorized_keys 是否有可疑公钥、crontab 是否有异常定时任务，以及当前是否有可疑对外网络连接。",
     },
@@ -842,39 +842,35 @@ export default function AIOpsPage() {
     }
 
     return (
-        <div className="mx-auto max-w-6xl px-3 pb-10">
+        <div className="mx-auto max-w-7xl px-3 pb-10">
             {/* 顶部状态头 */}
-            <div className="mt-5 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-0.5">
+            <div className="mt-6 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                        <h1 className="flex items-center gap-2 text-lg font-bold">
-                            <Bot className="h-5 w-5 text-primary" />
-                            <span>AI 智能运维管家</span>
-                        </h1>
-                        <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                cfgData?.enabled
-                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                    : "bg-muted text-muted-foreground"
-                            }`}
-                        >
-                            {cfgData?.enabled ? "● 后台哨兵值守中" : "○ 后台自动盯盘未开启"}
+                        <h1 className="text-3xl font-bold tracking-tight">AI 运维</h1>
+                        <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                            <span
+                                className={`h-1.5 w-1.5 rounded-full ${cfgData?.enabled ? "bg-green-500" : "bg-muted-foreground/50"}`}
+                            />
+                            {cfgData?.enabled ? "哨兵值守中" : "自动盯盘未开启"}
                         </span>
                         {cfgData?.enabled && cfgData?.security_enabled && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                                {cfgData?.security_auto_respond
-                                    ? "⚡ 先斩后奏反制护盾运行中"
-                                    : "🛡️ 入侵与防攻击护盾已开启"}
+                            <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                                <span
+                                    className={`h-1.5 w-1.5 rounded-full ${cfgData?.security_auto_respond ? "bg-orange-500" : "bg-green-500"}`}
+                                />
+                                {cfgData?.security_auto_respond ? "自动反制已开启" : "安全巡检已开启"}
                             </span>
                         )}
                         {cfgData?.telegram_enabled && cfgData?.has_telegram_token && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
-                                ✈️ Telegram 双向遥控已连接
+                            <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+                                Telegram 已连接
                             </span>
                         )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                        基于哪吒 Agent 加密长连接免密操控全部小鸡 · 本地 0 成本盯盘 + 低级模型初筛 + 高级模型排障与自动运维
+                        基于哪吒 Agent 长连接免密运维 · 本地巡检 + 低级模型初筛 + 高级模型排障
                     </p>
                 </div>
 
@@ -1265,45 +1261,51 @@ export default function AIOpsPage() {
                                             )
                                         case "resolved":
                                             return (
-                                                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                                                    🟢 节点已恢复上线
+                                                <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium text-green-700 dark:text-green-400">
+                                                    <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                                                    节点已恢复上线
                                                 </span>
                                             )
                                         case "healed":
                                             return (
-                                                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium text-green-700 dark:text-green-400">
+                                                    <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
                                                     {isSecurityEvent
-                                                        ? "⚡ 已自动反制止损"
-                                                        : "🛠️ 已出诊断并自动处置"}
+                                                        ? "已自动反制止损"
+                                                        : "已诊断并自动处置"}
                                                 </span>
                                             )
                                         default:
                                             if (isVerifiedBenign) {
                                                 return (
-                                                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                                        🟢 已确认正常变更（非入侵）
+                                                    <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium text-green-700 dark:text-green-400">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                                                        已确认正常变更
                                                     </span>
                                                 )
                                             }
                                             if (isHighRiskSecurity) {
                                                 return (
-                                                    <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                                                        🚨 高危安全入侵/篡改取证（待你确认处置）
+                                                    <span className="inline-flex items-center gap-1.5 rounded-md border border-red-500/40 px-2 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                                                        高危安全取证（待确认）
                                                     </span>
                                                 )
                                             }
                                             if (isSecurityEvent) {
                                                 return (
-                                                    <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700 dark:text-orange-300">
-                                                        🛡️ 流量外泄 / 攻击预警（待你确认处置）
+                                                    <span className="inline-flex items-center gap-1.5 rounded-md border border-orange-500/40 px-2 py-0.5 text-[11px] font-medium text-orange-600 dark:text-orange-400">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
+                                                        安全异常预警（待确认）
                                                     </span>
                                                 )
                                             }
                                             return (
-                                                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                                <span className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                                                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                                                     {inc.server_id > 0
-                                                        ? "📋 只读诊断完成（尚未修改服务器）"
-                                                        : "📋 全群健康巡检简报"}
+                                                        ? "只读诊断完成"
+                                                        : "全群健康巡检简报"}
                                                 </span>
                                             )
                                     }

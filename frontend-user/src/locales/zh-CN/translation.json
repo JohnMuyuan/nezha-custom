@@ -216,6 +216,7 @@
 		"period6h": "6 小时",
 		"period1d": "24 小时",
 		"period7d": "7 天",
+		"period30d": "30 天",
 		"autoRefreshOn": "自动刷新 30s",
 		"autoRefreshOff": "已暂停刷新",
 		"refresh": "刷新",

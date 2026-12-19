@@ -73,11 +73,15 @@ type OnlineHistoryResponse struct {
 	WindowEnd          time.Time `json:"window_end"`
 	TotalOnlineSeconds uint64    `json:"total_online_seconds"`
 	OnlineRate         float64   `json:"online_rate"`
+	TrackedSeconds     uint64    `json:"tracked_seconds,omitempty"`
+	TrackedDays        int       `json:"tracked_days,omitempty"`
+	TrackedOnlineRate  *float64  `json:"tracked_online_rate,omitempty"`
 	CurrentlyOnline    bool      `json:"currently_online"`
 	// 从未上报过的服务器该值为 nil；指针避免把 Go 零值时间序列化成 0001-01-01
-	LastActive *time.Time        `json:"last_active,omitempty"`
-	Periods    []OnlinePeriod    `json:"periods"`
-	Daily      []DailyOnlineStat `json:"daily"`
+	LastActive   *time.Time              `json:"last_active,omitempty"`
+	Periods      []OnlinePeriod          `json:"periods"`
+	Daily        []DailyOnlineStat       `json:"daily"`
+	DailySummary []DailyOnlineSummaryDay `json:"daily_summary,omitempty"`
 }
 
 // DailyOnlineSummaryDay 是首页卡片 30 天在线率条的单日聚合数据。

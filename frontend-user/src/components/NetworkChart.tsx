@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Check, Globe2, Radio, Sparkles, Wifi } from "lucide-react";
+import { Check } from "lucide-react";
 import * as React from "react";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -377,28 +377,16 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 						data-active={isSelected}
 						aria-pressed={isSelected}
 						className={cn(
-							"group relative flex cursor-pointer flex-col justify-between gap-2.5 overflow-hidden rounded-xl border-2 px-3.5 py-3 text-left transition-[border-color,background-color,box-shadow,opacity] duration-200",
+							"group relative flex cursor-pointer flex-col justify-between gap-2.5 rounded-xl border px-3.5 py-3 text-left transition-[border-color,background-color,opacity] duration-150",
 							"focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
 							isSelected
-								? "border-primary/75 bg-primary/[0.05] shadow-sm dark:bg-primary/[0.11] forced-colors:outline-2"
-								: "border-border/55 bg-background/70 hover:border-border hover:bg-muted/40 dark:bg-card/60",
-							isDimmed && "opacity-65 hover:opacity-100",
+								? "border-stone-400 bg-stone-100/80 dark:border-stone-600 dark:bg-stone-800/75 forced-colors:outline-2"
+								: "border-stone-200/90 bg-card hover:border-stone-300 hover:bg-stone-50/80 dark:border-stone-800 dark:hover:border-stone-700 dark:hover:bg-stone-900/60",
+							isDimmed && "opacity-60 hover:opacity-100",
 						)}
 						onClick={() => handleButtonClick(key)}
 					>
-						{/* Top series-color accent strip */}
-						<span
-							aria-hidden="true"
-							className={cn(
-								"pointer-events-none absolute inset-x-0 top-0 h-[3px] transition-opacity duration-200",
-								isSelected
-									? "opacity-100"
-									: "opacity-35 group-hover:opacity-80",
-							)}
-							style={{ backgroundColor: seriesColor }}
-						/>
-
-						{/* Top identity row: Icon + Monitor Name + IP/Route pills */}
+						{/* Top identity row: Icon + Monitor Name + neutral stack tag */}
 						<div className="flex items-start gap-2.5">
 							<MonitorIdentityBadge meta={meta} seriesColor={seriesColor} />
 							<div className="min-w-0 flex-1">
@@ -406,7 +394,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 									<div className="flex min-w-0 items-center gap-1.5">
 										<span
 											aria-hidden="true"
-											className="h-2 w-2 shrink-0 rounded-full"
+											className="size-1.5 shrink-0 rounded-full"
 											style={{ backgroundColor: seriesColor }}
 										/>
 										<span className="truncate text-xs font-semibold text-foreground">
@@ -416,7 +404,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 									{isSelected && (
 										<span
 											aria-hidden="true"
-											className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
+											className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-foreground text-background"
 										>
 											<Check className="h-2.5 w-2.5 stroke-[3]" />
 										</span>
@@ -425,24 +413,17 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 
 								<div className="mt-1 flex flex-wrap items-center gap-1">
 									{meta.ipStack && (
-										<span
-											className={cn(
-												"inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
-												meta.ipStack === "IPv6"
-													? "bg-violet-500/12 text-violet-700 dark:text-violet-300"
-													: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
-											)}
-										>
+										<span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-stone-600 dark:bg-stone-800 dark:text-stone-400">
 											{meta.ipStack}
 										</span>
 									)}
 									{meta.routeTag && (
-										<span className="inline-flex items-center rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-700 dark:text-amber-300">
+										<span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-stone-600 dark:bg-stone-800 dark:text-stone-400">
 											{meta.routeTag}
 										</span>
 									)}
 									{!meta.ipStack && !meta.routeTag && meta.brand && (
-										<span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+										<span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground dark:bg-stone-800">
 											{meta.brand.label}
 										</span>
 									)}
@@ -450,7 +431,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 										!meta.routeTag &&
 										!meta.brand &&
 										meta.countryCode && (
-											<span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-muted-foreground">
+											<span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-muted-foreground dark:bg-stone-800">
 												{meta.countryCode}
 											</span>
 										)}
@@ -458,38 +439,38 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 							</div>
 						</div>
 
-						{/* Middle latency KPI + non-color signal strength meter */}
+						{/* Middle latency KPI — calm native Nezha neutral ink + subtle signal bars */}
 						<div className="flex items-end justify-between gap-2 pt-0.5">
 							<span
 								className={cn(
-									"text-lg font-bold leading-none tracking-tight tabular-nums sm:text-xl",
+									"text-lg font-semibold leading-none tracking-tight tabular-nums sm:text-xl",
 									lastDelay == null
 										? "text-muted-foreground"
-										: health.textClass,
+										: "text-foreground",
 								)}
 							>
 								{lastDelay == null ? "—" : `${lastDelay.toFixed(2)}ms`}
 							</span>
 							{lastDelay != null && (
 								<div
-									className="flex items-end gap-1"
+									className="flex items-end gap-1.5"
 									title={`链路质量：${health.label}`}
 								>
-									<span className="text-[10px] font-medium text-muted-foreground">
+									<span className="text-[10px] text-muted-foreground">
 										{health.label}
 									</span>
 									<span
 										aria-hidden="true"
-										className="flex h-3.5 items-end gap-[2px]"
+										className="flex h-3 items-end gap-[2px]"
 									>
 										{[1, 2, 3, 4].map((bar) => (
 											<span
 												key={bar}
 												className={cn(
-													"w-[3px] rounded-full transition-colors",
+													"w-[2.5px] rounded-[1px] transition-colors",
 													bar <= health.bars
 														? health.barClass
-														: "bg-muted-foreground/20",
+														: "bg-stone-200 dark:bg-stone-700",
 												)}
 												style={{ height: `${bar * 25}%` }}
 											/>
@@ -500,12 +481,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 						</div>
 
 						{/* Bottom min / max / avg / packet-loss telemetry strip */}
-						<div className="flex items-center justify-between gap-2 border-t border-border/45 pt-2 text-[11px] tabular-nums">
+						<div className="flex items-center justify-between gap-2 border-t border-stone-100 pt-2 text-[11px] tabular-nums dark:border-stone-800/80">
 							<div className="flex items-center gap-2">
-								<span className="font-medium text-emerald-600 dark:text-emerald-400">
+								<span className="text-[#16965A] dark:text-[#34C07C]">
 									↓{stats?.minDelay?.toFixed(0) ?? "—"}
 								</span>
-								<span className="font-medium text-rose-600 dark:text-rose-400">
+								<span className="text-[#D63030] dark:text-[#EA5B5B]">
 									↑{stats?.maxDelay?.toFixed(0) ?? "—"}
 								</span>
 								{stats?.avgDelay != null && (
@@ -517,12 +498,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 							{avgPacketLoss !== null && (
 								<span
 									className={cn(
-										"inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-										avgPacketLoss === 0
-											? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-											: avgPacketLoss < 2
-												? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-												: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+										"font-medium",
+										avgPacketLoss < 1
+											? "text-muted-foreground"
+											: avgPacketLoss < 3
+												? "text-[#C46E0A] dark:text-[#E5932E]"
+												: "text-[#D63030] dark:text-[#EA5B5B]",
 									)}
 								>
 									{avgPacketLoss.toFixed(2)}%
@@ -813,18 +794,17 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 				</div>
 
 				{hasGroupPresets && (
-					<div className="flex flex-wrap items-center gap-1.5">
+					<div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border/60 bg-muted p-0.5 dark:border-border dark:bg-muted/40">
 						<button
 							type="button"
 							onClick={clearAllSelections}
 							className={cn(
-								"inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
 								activeCharts.length === 0
-									? "border-primary/50 bg-primary/10 text-primary"
-									: "border-border/60 bg-card/70 text-muted-foreground hover:text-foreground",
+									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
+									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							<Sparkles className="h-3 w-3" aria-hidden="true" />
 							全部 ({chartDataKey.length})
 						</button>
 						<button
@@ -833,13 +813,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 								setActiveCharts(isDomesticPresetActive ? [] : domesticKeys)
 							}
 							className={cn(
-								"inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
 								isDomesticPresetActive
-									? "border-blue-500/50 bg-blue-500/12 text-blue-700 dark:text-blue-300"
-									: "border-border/60 bg-card/70 text-muted-foreground hover:text-foreground",
+									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
+									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							<Radio className="h-3 w-3" aria-hidden="true" />
 							国内三网 ({domesticKeys.length})
 						</button>
 						<button
@@ -848,13 +827,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 								setActiveCharts(isOverseasPresetActive ? [] : overseasKeys)
 							}
 							className={cn(
-								"inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors",
+								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
 								isOverseasPresetActive
-									? "border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-									: "border-border/60 bg-card/70 text-muted-foreground hover:text-foreground",
+									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
+									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							<Globe2 className="h-3 w-3" aria-hidden="true" />
 							海外节点 ({overseasKeys.length})
 						</button>
 					</div>
@@ -862,69 +840,54 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 			</div>
 
 			<Card
-				className={cn(
-					"overflow-hidden border-border/75 shadow-sm backdrop-blur-sm",
-					customBackgroundImage ? "bg-card/75" : "bg-card/95",
-				)}
+				className={cn("overflow-hidden", {
+					"bg-card/70": customBackgroundImage,
+				})}
 			>
-				<CardHeader className="space-y-4 border-b border-border/60 bg-muted/20 p-4 sm:p-5">
-					{/* Top Telemetry Summary Bar */}
-					<div className="flex flex-wrap items-center justify-between gap-3">
-						<div className="flex items-center gap-2.5">
-							<span
-								aria-hidden="true"
-								className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
-							>
-								<Wifi className="h-4 w-4" />
-							</span>
-							<div>
-								<CardTitle className="flex items-center gap-2 text-sm font-bold sm:text-base">
-									<span>{serverName}</span>
-								</CardTitle>
-								<CardDescription className="text-xs">
-									{chartDataKey.length} {t("monitor.monitorCount")}
-								</CardDescription>
-							</div>
+				<CardHeader className="space-y-4 border-b border-stone-200/80 p-4 sm:p-5 dark:border-stone-800">
+					{/* Top Telemetry Summary Bar — calm native Nezha header */}
+					<div className="flex flex-wrap items-baseline justify-between gap-3">
+						<div>
+							<CardTitle className="text-sm font-semibold sm:text-base">
+								{serverName}
+							</CardTitle>
+							<CardDescription className="text-xs">
+								{chartDataKey.length} {t("monitor.monitorCount")}
+							</CardDescription>
 						</div>
 
 						{overviewMetrics.bestDelay != null && (
-							<div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-								<div className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1">
-									<span className="text-[11px] text-muted-foreground">
-										最低延迟
-									</span>
-									<span className="font-bold text-emerald-600 dark:text-emerald-400">
+							<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+								<span className="inline-flex items-baseline gap-1.5">
+									<span className="text-muted-foreground">最低延迟</span>
+									<span className="font-semibold text-foreground">
 										{overviewMetrics.bestDelay.toFixed(1)}ms
 									</span>
-								</div>
+								</span>
 								{overviewMetrics.meanDelay != null && (
-									<div className="hidden items-center gap-1.5 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1 sm:inline-flex">
-										<span className="text-[11px] text-muted-foreground">
-											平均延迟
-										</span>
-										<span className="font-bold text-foreground">
+									<span className="hidden items-baseline gap-1.5 sm:inline-flex">
+										<span className="text-muted-foreground">平均延迟</span>
+										<span className="font-semibold text-foreground">
 											{overviewMetrics.meanDelay.toFixed(1)}ms
 										</span>
-									</div>
+									</span>
 								)}
 								{overviewMetrics.meanLoss != null && (
-									<div className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/80 px-2.5 py-1">
-										<span className="text-[11px] text-muted-foreground">
-											平均丢包
-										</span>
+									<span className="inline-flex items-baseline gap-1.5">
+										<span className="text-muted-foreground">平均丢包</span>
 										<span
 											className={cn(
-												"font-bold",
-												overviewMetrics.meanLoss === 0
-													? "text-emerald-600 dark:text-emerald-400"
-													: overviewMetrics.meanLoss < 2
-														? "text-amber-600 dark:text-amber-400"
-														: "text-rose-600 dark:text-rose-400",
+												"font-semibold",
+												overviewMetrics.meanLoss < 1
+													? "text-foreground"
+													: overviewMetrics.meanLoss < 3
+														? "text-[#C46E0A] dark:text-[#E5932E]"
+														: "text-[#D63030] dark:text-[#EA5B5B]",
 											)}
 										>
 											{overviewMetrics.meanLoss.toFixed(2)}%
 										</span>
-									</div>
+									</span>
 								)}
 							</div>
 						)}

@@ -11,8 +11,8 @@ const SUMMARY_DAYS = 30;
 
 function formatRate(rate: number | null): string {
 	if (rate === null || !Number.isFinite(rate)) return "--";
-	if (rate >= 99.995) return "100%";
-	return `${rate.toFixed(2)}%`;
+	if (rate >= 99.95) return "100%";
+	return `${rate.toFixed(1)}%`;
 }
 
 function formatCompactDuration(seconds: number): string {
@@ -27,39 +27,38 @@ function formatCompactDuration(seconds: number): string {
 
 function getDayRate(day: DailyOnlineSummaryDay): number | null {
 	if (!day.tracked_seconds || day.tracked_seconds <= 0) return null;
-	return Math.min(100, Math.max(0, (day.online_seconds / day.tracked_seconds) * 100));
+	return Math.min(
+		100,
+		Math.max(0, (day.online_seconds / day.tracked_seconds) * 100),
+	);
 }
 
-function getPillColorClass(rate: number | null): string {
+/** 对齐沉稳低饱和运维色板（#16965A / #C46E0A / #D63030），哑光纯色竖条 */
+function getBarClass(rate: number | null): string {
 	if (rate === null) {
-		return "bg-stone-200/90 dark:bg-stone-700/55";
+		return "bg-stone-200/85 dark:bg-stone-800";
 	}
 	if (rate >= 99) {
-		return "bg-emerald-400 dark:bg-emerald-500";
+		return "bg-[#16965A] dark:bg-[#1FA365]";
 	}
 	if (rate >= 95) {
-		return "bg-amber-400 dark:bg-amber-400";
+		return "bg-[#C46E0A] dark:bg-[#D4801E]";
 	}
-	if (rate >= 80) {
-		return "bg-orange-400 dark:bg-orange-500";
-	}
-	return "bg-rose-500 dark:bg-rose-500";
+	return "bg-[#D63030] dark:bg-[#DE4848]";
 }
 
-function getBadgeToneClass(rate: number | null): string {
+/** 悬浮提示内使用的低饱和语义文字色 */
+function getRateTextClass(rate: number | null): string {
 	if (rate === null) {
-		return "bg-stone-500/10 text-muted-foreground";
+		return "text-muted-foreground";
 	}
 	if (rate >= 99) {
-		return "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400";
+		return "text-[#16965A] dark:text-[#34C07C]";
 	}
 	if (rate >= 95) {
-		return "bg-amber-500/15 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300";
+		return "text-[#C46E0A] dark:text-[#E5932E]";
 	}
-	if (rate >= 80) {
-		return "bg-orange-500/15 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300";
-	}
-	return "bg-rose-500/15 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400";
+	return "text-[#D63030] dark:text-[#EA5B5B]";
 }
 
 export function useServerOnlineSummaryMap() {
@@ -102,7 +101,7 @@ export const CardUptimeBar = memo(function CardUptimeBar({
 			: 0;
 	const anchorPercent =
 		activeIdx !== null
-			? Math.min(86, Math.max(14, ((activeIdx + 0.5) / daily.length) * 100))
+			? Math.min(84, Math.max(16, ((activeIdx + 0.5) / daily.length) * 100))
 			: 50;
 
 	const rateText = formatRate(summary.online_rate);
@@ -111,147 +110,181 @@ export const CardUptimeBar = memo(function CardUptimeBar({
 			? `已统计 ${summary.tracked_days} 天`
 			: null;
 
+	const sliderBars = (
+		<div
+			role="slider"
+			tabIndex={0}
+			aria-label={`近${daily.length}天在线率 ${rateText}`}
+			aria-valuemin={1}
+			aria-valuemax={daily.length}
+			aria-valuenow={(activeIdx ?? daily.length - 1) + 1}
+			aria-valuetext={
+				activeDay
+					? `${activeDay.date} ${activeDayRate === null ? "暂无统计记录" : formatRate(activeDayRate)}`
+					: `近${daily.length}天在线率 ${rateText}`
+			}
+			aria-describedby={activeDay ? tooltipId : undefined}
+			className={cn(
+				"flex items-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+				compact
+					? "w-[260px] shrink-0 gap-[3px]"
+					: "w-full gap-[4px] sm:gap-[7px]",
+			)}
+			onFocus={() => {
+				if (activeIdx === null) setActiveIdx(daily.length - 1);
+			}}
+			onBlur={() => setActiveIdx(null)}
+			onKeyDown={(e) => {
+				if (e.key === "Escape") {
+					e.stopPropagation();
+					setActiveIdx(null);
+					return;
+				}
+				if (e.key === "ArrowLeft") {
+					e.preventDefault();
+					e.stopPropagation();
+					setActiveIdx((prev) =>
+						prev === null ? daily.length - 1 : Math.max(0, prev - 1),
+					);
+					return;
+				}
+				if (e.key === "ArrowRight") {
+					e.preventDefault();
+					e.stopPropagation();
+					setActiveIdx((prev) =>
+						prev === null ? 0 : Math.min(daily.length - 1, prev + 1),
+					);
+				}
+			}}
+		>
+			{daily.map((day, idx) => {
+				const dayRate = getDayRate(day);
+				const isActive = activeIdx === idx;
+				return (
+					<span
+						key={day.date}
+						data-testid="card-uptime-pill"
+						data-status={
+							dayRate === null
+								? "untracked"
+								: dayRate >= 99
+									? "healthy"
+									: dayRate >= 95
+										? "warn"
+										: "down"
+						}
+						onMouseEnter={() => setActiveIdx(idx)}
+						onPointerDown={(e) => {
+							if (e.pointerType === "touch") {
+								e.stopPropagation();
+								setActiveIdx((prev) => (prev === idx ? null : idx));
+							}
+						}}
+						className={cn(
+							"flex-1 rounded-[2px] transition-transform duration-150 motion-reduce:transition-none",
+							compact ? "h-[16px]" : "h-[18px] sm:h-[22px]",
+							getBarClass(dayRate),
+							isActive && "scale-y-115 brightness-110 ring-1 ring-foreground/30",
+						)}
+					/>
+				);
+			})}
+		</div>
+	);
+
 	return (
 		<div
 			data-testid="card-uptime-bar"
 			className={cn(
-				"relative w-full border-t border-stone-200/70 pt-2 dark:border-stone-800/80",
-				compact && "pt-1.5",
+				"relative w-full border-t border-stone-100 pt-2 dark:border-stone-800/80",
+				compact && "flex items-center justify-between gap-3 pt-1.5",
 			)}
 			onMouseLeave={() => setActiveIdx(null)}
 		>
-			<div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-none">
-				<div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-					<span className="font-medium text-foreground/75">
+			{!compact ? (
+				<div className="mb-1.5 flex items-center justify-between gap-2 text-xs leading-none">
+					<span className="text-[11px] text-muted-foreground">
 						{daily.length}天在线率
+						{trackedHint && (
+							<span className="ml-1 text-[10px] opacity-75">· {trackedHint}</span>
+						)}
 					</span>
-					{trackedHint && (
-						<span className="truncate text-[10px] text-muted-foreground/80">
-							· {trackedHint}
-						</span>
-					)}
+					<span
+						data-testid="card-uptime-rate"
+						className={cn(
+							"shrink-0 font-mono text-xs font-semibold tabular-nums leading-none",
+							summary.online_rate === null
+								? "text-muted-foreground"
+								: "text-foreground",
+						)}
+					>
+						{rateText}
+					</span>
 				</div>
-				<span
-					data-testid="card-uptime-rate"
-					className={cn(
-						"shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums leading-none",
-						getBadgeToneClass(summary.online_rate),
+			) : (
+				<span className="text-[11px] text-muted-foreground">
+					{daily.length}天在线率
+					{trackedHint && (
+						<span className="ml-1 text-[10px] opacity-75">· {trackedHint}</span>
 					)}
-				>
-					{rateText}
 				</span>
-			</div>
+			)}
 
 			{activeDay && (
 				<div
 					id={tooltipId}
 					role="tooltip"
 					style={{ left: `${anchorPercent}%` }}
-					className="pointer-events-auto absolute bottom-full z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-border/80 bg-popover px-2.5 py-1.5 text-[11px] text-popover-foreground shadow-md"
+					className="pointer-events-auto absolute bottom-full z-30 mb-2 -translate-x-1/2 whitespace-nowrap rounded-[10px] border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
 					onClick={(e) => e.stopPropagation()}
 				>
-					<div className="flex items-center gap-2 font-mono tabular-nums">
-						<span className="font-semibold text-foreground">
-							{activeDay.date}
-						</span>
-						{activeDayRate === null ? (
-							<span className="text-muted-foreground">暂无统计记录</span>
-						) : (
-							<span
-								className={cn(
-									"rounded px-1 py-0.5 text-[10px] font-semibold leading-none",
-									getBadgeToneClass(activeDayRate),
-								)}
-							>
-								{formatRate(activeDayRate)}
-							</span>
-						)}
-					</div>
-					{activeDayRate !== null && (
-						<div className="mt-0.5 text-[10px] text-muted-foreground tabular-nums">
-							在线 {formatCompactDuration(activeDay.online_seconds)}
-							{activeOfflineSec >= 60
-								? ` · 离线 ${formatCompactDuration(activeOfflineSec)}`
-								: ""}
+					<p className="mb-1 font-medium tabular-nums text-foreground">
+						{activeDay.date}
+					</p>
+					{activeDayRate === null ? (
+						<p className="text-[11px] text-muted-foreground">暂无统计记录</p>
+					) : (
+						<div className="space-y-0.5 text-[11px] tabular-nums">
+							<div className="flex items-center justify-between gap-3">
+								<span className="text-muted-foreground">在线率:</span>
+								<span
+									className={cn("font-semibold", getRateTextClass(activeDayRate))}
+								>
+									{formatRate(activeDayRate)}
+								</span>
+							</div>
+							<div className="flex items-center justify-between gap-3">
+								<span className="text-muted-foreground">在线时长:</span>
+								<span className="font-medium text-foreground">
+									{formatCompactDuration(activeDay.online_seconds)}
+									{activeOfflineSec >= 60
+										? ` · 离 ${formatCompactDuration(activeOfflineSec)}`
+										: ""}
+								</span>
+							</div>
 						</div>
 					)}
 				</div>
 			)}
 
-			<div
-				role="slider"
-				tabIndex={0}
-				aria-label={`近${daily.length}天在线率 ${rateText}`}
-				aria-valuemin={1}
-				aria-valuemax={daily.length}
-				aria-valuenow={(activeIdx ?? daily.length - 1) + 1}
-				aria-valuetext={
-					activeDay
-						? `${activeDay.date} ${activeDayRate === null ? "暂无统计记录" : formatRate(activeDayRate)}`
-						: `近${daily.length}天在线率 ${rateText}`
-				}
-				aria-describedby={activeDay ? tooltipId : undefined}
-				className="flex w-full items-center gap-[2px] rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:gap-[3px]"
-				onFocus={() => {
-					if (activeIdx === null) setActiveIdx(daily.length - 1);
-				}}
-				onBlur={() => setActiveIdx(null)}
-				onKeyDown={(e) => {
-					if (e.key === "Escape") {
-						e.stopPropagation();
-						setActiveIdx(null);
-						return;
-					}
-					if (e.key === "ArrowLeft") {
-						e.preventDefault();
-						e.stopPropagation();
-						setActiveIdx((prev) =>
-							prev === null ? daily.length - 1 : Math.max(0, prev - 1),
-						);
-						return;
-					}
-					if (e.key === "ArrowRight") {
-						e.preventDefault();
-						e.stopPropagation();
-						setActiveIdx((prev) =>
-							prev === null ? 0 : Math.min(daily.length - 1, prev + 1),
-						);
-					}
-				}}
-			>
-				{daily.map((day, idx) => {
-					const dayRate = getDayRate(day);
-					const isActive = activeIdx === idx;
-					return (
-						<span
-							key={day.date}
-							data-testid="card-uptime-pill"
-							data-status={
-								dayRate === null
-									? "untracked"
-									: dayRate >= 99
-										? "healthy"
-										: dayRate >= 95
-											? "warn"
-											: "down"
-							}
-							onMouseEnter={() => setActiveIdx(idx)}
-							onPointerDown={(e) => {
-								if (e.pointerType === "touch") {
-									e.stopPropagation();
-									setActiveIdx((prev) => (prev === idx ? null : idx));
-								}
-							}}
-							className={cn(
-								"flex-1 rounded-full transition-transform duration-150 motion-reduce:transition-none",
-								compact ? "h-[14px]" : "h-[18px]",
-								getPillColorClass(dayRate),
-								isActive && "scale-y-115 brightness-105 ring-1 ring-foreground/25",
-							)}
-						/>
-					);
-				})}
-			</div>
+			{compact ? (
+				<div className="flex items-center gap-3">
+					{sliderBars}
+					<span
+						data-testid="card-uptime-rate"
+						className={cn(
+							"w-12 shrink-0 text-right font-mono text-xs font-semibold tabular-nums leading-none",
+							summary.online_rate === null
+								? "text-muted-foreground"
+								: "text-foreground",
+						)}
+					>
+						{rateText}
+					</span>
+				</div>
+			) : (
+				sliderBars
+			)}
 		</div>
 	);
 });

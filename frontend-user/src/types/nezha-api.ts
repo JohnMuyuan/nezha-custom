@@ -232,10 +232,14 @@ export interface OnlineHistoryData {
 	window_end: string;
 	total_online_seconds: number;
 	online_rate: number;
+	tracked_seconds?: number;
+	tracked_days?: number;
+	tracked_online_rate?: number | null;
 	currently_online: boolean;
 	last_active?: string;
 	periods: OnlinePeriod[];
 	daily: DailyOnlineStat[];
+	daily_summary?: DailyOnlineSummaryDay[];
 }
 
 export interface OnlineHistoryResponse {

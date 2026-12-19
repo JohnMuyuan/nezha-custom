@@ -222,6 +222,7 @@
 		"period6h": "6 Hours",
 		"period1d": "24 Hours",
 		"period7d": "7 Days",
+		"period30d": "30 Days",
 		"autoRefreshOn": "Auto 30s",
 		"autoRefreshOff": "Paused",
 		"refresh": "Refresh",
