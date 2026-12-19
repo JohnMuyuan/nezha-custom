@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import { CardUptimeBar } from "@/components/CardUptimeBar";
 import ServerFlag from "@/components/ServerFlag";
 import ServerUsageBar from "@/components/ServerUsageBar";
 import { CardTrafficBar } from "@/features/theme-custom/CardTrafficBar";
@@ -66,11 +67,7 @@ function ServerCard({
 	return online ? (
 		<Card
 			className={cn(
-				"flex cursor-pointer flex-col items-center justify-start gap-3 p-3 transition-all hover:shadow-sm hover:ring-stone-300 md:px-5 dark:hover:ring-stone-700",
-				{
-					"flex-col": fixedTopServerName,
-					"lg:flex-row": !fixedTopServerName,
-				},
+				"flex cursor-pointer flex-col items-stretch justify-start gap-2.5 p-3 transition-all hover:shadow-sm hover:ring-stone-300 md:px-5 dark:hover:ring-stone-700",
 				{
 					"bg-card/70": customBackgroundImage,
 				},
@@ -80,12 +77,21 @@ function ServerCard({
 			onPointerDown={preloadServerDetail}
 			onFocus={preloadServerDetail}
 		>
-			<section
-				className={cn("grid items-center gap-2", {
-					"lg:w-40": !fixedTopServerName,
-				})}
-				style={{ gridTemplateColumns: "auto auto 1fr" }}
+			<div
+				className={cn(
+					"flex w-full flex-col items-center justify-start gap-3",
+					{
+						"flex-col": fixedTopServerName,
+						"lg:flex-row": !fixedTopServerName,
+					},
+				)}
 			>
+				<section
+					className={cn("grid items-center gap-2", {
+						"lg:w-40": !fixedTopServerName,
+					})}
+					style={{ gridTemplateColumns: "auto auto 1fr" }}
+				>
 				<span className="h-2 w-2 shrink-0 rounded-full bg-green-500 self-center"></span>
 				<div
 					className={cn(
@@ -234,18 +240,16 @@ function ServerCard({
 				) : null}
 				<CardPingBoard serverId={serverInfo.id} />
 			</div>
+			</div>
+			<CardUptimeBar serverId={serverInfo.id} />
 		</Card>
 	) : (
 		<Card
 			className={cn(
-				"flex flex-col items-center justify-start gap-3 sm:gap-0 p-3 md:px-5 cursor-pointer hover:bg-accent/50 transition-colors",
+				"flex flex-col items-stretch justify-start gap-2.5 p-3 md:px-5 cursor-pointer hover:bg-accent/50 transition-colors",
 				showNetTransfer
 					? "lg:min-h-[91px] min-h-[123px]"
 					: "lg:min-h-[61px] min-h-[93px]",
-				{
-					"flex-col": fixedTopServerName,
-					"lg:flex-row": !fixedTopServerName,
-				},
 				{
 					"bg-card/70": customBackgroundImage,
 				},
@@ -255,12 +259,21 @@ function ServerCard({
 			onPointerDown={preloadServerDetail}
 			onFocus={preloadServerDetail}
 		>
-			<section
-				className={cn("grid items-center gap-2", {
-					"lg:w-40": !fixedTopServerName,
-				})}
-				style={{ gridTemplateColumns: "auto auto 1fr" }}
+			<div
+				className={cn(
+					"flex w-full flex-col items-center justify-start gap-3 sm:gap-0",
+					{
+						"flex-col": fixedTopServerName,
+						"lg:flex-row": !fixedTopServerName,
+					},
+				)}
 			>
+				<section
+					className={cn("grid items-center gap-2", {
+						"lg:w-40": !fixedTopServerName,
+					})}
+					style={{ gridTemplateColumns: "auto auto 1fr" }}
+				>
 				<span className="h-2 w-2 shrink-0 rounded-full bg-red-500 self-center"></span>
 				<div
 					className={cn(
@@ -305,6 +318,8 @@ function ServerCard({
 				</section>
 			) : null}
 			<CardTrafficBar serverId={serverInfo.id} />
+			</div>
+			<CardUptimeBar serverId={serverInfo.id} />
 		</Card>
 	);
 }

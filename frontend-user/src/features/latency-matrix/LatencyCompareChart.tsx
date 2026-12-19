@@ -168,6 +168,9 @@ export function LatencyCompareChart({
 
 	const formatTick = (ts: number) => {
 		const d = new Date(ts);
+		if (period === "30d") {
+			return `${d.getMonth() + 1}/${d.getDate()}`;
+		}
 		if (period === "7d") {
 			return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:00`;
 		}

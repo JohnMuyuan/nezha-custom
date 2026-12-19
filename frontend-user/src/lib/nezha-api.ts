@@ -7,6 +7,7 @@ import type {
 	MetricType,
 	MonitorResponse,
 	OnlineHistoryResponse,
+	OnlineSummaryResponse,
 	ServerGroupResponse,
 	ServerMetricsResponse,
 	ServiceResponse,
@@ -122,6 +123,17 @@ export const fetchServerOnlineHistory = async (
 	const query = days ? `?days=${days}` : "";
 	const data = await requestJson<OnlineHistoryResponse>(
 		`/api/v1/server/${server_id}/online-history${query}`,
+		options,
+	);
+	return data;
+};
+
+export const fetchServerOnlineSummary = async (
+	days = 30,
+	options?: ApiRequestOptions,
+): Promise<OnlineSummaryResponse> => {
+	const data = await requestJson<OnlineSummaryResponse>(
+		`/api/v1/server/online-summary?days=${days}`,
 		options,
 	);
 	return data;

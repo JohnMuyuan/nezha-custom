@@ -1,13 +1,27 @@
 package controller
 
 import (
+	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/service/singleton"
+)
+
+const onlineSummaryCacheTTL = 30 * time.Second
+
+type cachedOnlineSummary struct {
+	resp      *model.OnlineSummaryResponse
+	expiresAt time.Time
+}
+
+var (
+	onlineSummaryCacheMu sync.RWMutex
+	onlineSummaryCache   = make(map[string]cachedOnlineSummary)
 )
 
 // Get server online history
@@ -40,21 +54,21 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 	if maxDays < model.MinOnlineStatsDays || maxDays > model.MaxOnlineStatsDays {
 		maxDays = model.DefaultOnlineStatsDays
 	}
+	// 游客允许查看最多 30 天在线率历史（受限于后台配置的保留天数），不再锁定 1 天。
+	if !isMember && maxDays > model.GuestMaxOnlineStatsDays {
+		maxDays = model.GuestMaxOnlineStatsDays
+	}
 	days := maxDays
 	if daysStr := c.Query("days"); daysStr != "" {
 		d, err := strconv.Atoi(daysStr)
 		if err != nil || d < 1 {
 			return nil, singleton.Localizer.ErrorT("invalid days parameter")
 		}
-		// 查询窗口收敛到后台设置的统计范围内
+		// 查询窗口收敛到允许的统计范围内
 		if d > maxDays {
 			d = maxDays
 		}
 		days = d
-	}
-
-	if !isMember && days > 1 {
-		return nil, singleton.Localizer.ErrorT("unauthorized: only 1d data available for guests")
 	}
 
 	now := time.Now()
@@ -111,6 +125,158 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		LastActive:         lastActive,
 		Periods:            utcPeriods,
 		Daily:              daily,
+	}, nil
+}
+
+// Get batched online rate summary for all visible servers (homepage 30-day pill bars).
+// @Summary Get batched server online rate summary
+// @Security BearerAuth
+// @Schemes
+// @Description Batch daily uptime stats and overall online rate for all visible servers
+// @Tags common
+// @Param days query int false "Window in days (default: 30, clamped to configured max)"
+// @Produce json
+// @Success 200 {object} model.CommonResponse[model.OnlineSummaryResponse]
+// @Router /server/online-summary [get]
+func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error) {
+	_, isMember := c.Get(model.CtxKeyAuthorizedUser)
+
+	maxDays := singleton.Conf.OnlineHistoryRetentionDays()
+	if maxDays < model.MinOnlineStatsDays || maxDays > model.MaxOnlineStatsDays {
+		maxDays = model.DefaultOnlineStatsDays
+	}
+	if !isMember && maxDays > model.GuestMaxOnlineStatsDays {
+		maxDays = model.GuestMaxOnlineStatsDays
+	}
+
+	days := model.GuestMaxOnlineStatsDays
+	if daysStr := c.Query("days"); daysStr != "" {
+		d, err := strconv.Atoi(daysStr)
+		if err != nil || d < 1 {
+			return nil, singleton.Localizer.ErrorT("invalid days parameter")
+		}
+		days = d
+	}
+	if days > model.GuestMaxOnlineStatsDays && !isMember {
+		days = model.GuestMaxOnlineStatsDays
+	}
+	if days > 90 {
+		days = 90
+	}
+
+	cacheKey := fmt.Sprintf("online-summary::%d::%d::%s", days, maxDays, serviceResponseCacheKey(c))
+	now := time.Now()
+
+	onlineSummaryCacheMu.RLock()
+	if cached, ok := onlineSummaryCache[cacheKey]; ok && now.Before(cached.expiresAt) {
+		onlineSummaryCacheMu.RUnlock()
+		return cached.resp, nil
+	}
+	onlineSummaryCacheMu.RUnlock()
+
+	v, err, _ := requestGroup.Do(cacheKey, func() (any, error) {
+		resp, err := buildServerOnlineSummary(c, days, maxDays, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		onlineSummaryCacheMu.Lock()
+		if len(onlineSummaryCache) > 32 {
+			cutoff := time.Now()
+			for k, item := range onlineSummaryCache {
+				if cutoff.After(item.expiresAt) {
+					delete(onlineSummaryCache, k)
+				}
+			}
+		}
+		onlineSummaryCache[cacheKey] = cachedOnlineSummary{
+			resp:      resp,
+			expiresAt: time.Now().Add(onlineSummaryCacheTTL),
+		}
+		onlineSummaryCacheMu.Unlock()
+		return resp, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*model.OnlineSummaryResponse), nil
+}
+
+func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) (*model.OnlineSummaryResponse, error) {
+	loc := singleton.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	allServers := singleton.ServerShared.GetSortedList()
+	visibleServers := make([]*model.Server, 0, len(allServers))
+	visibleIDs := make([]uint64, 0, len(allServers))
+	for _, srv := range allServers {
+		if srv != nil && userCanViewServer(c, srv) {
+			visibleServers = append(visibleServers, srv)
+			visibleIDs = append(visibleIDs, srv.ID)
+		}
+	}
+
+	windowStart := model.OnlineSummaryWindowStart(now, days, loc)
+	windowEnd := now.UTC()
+
+	sessionsByServer, globalEarliest, err := singleton.OnlineHistoryShared.SessionsByServers(visibleIDs, windowStart, windowEnd)
+	if err != nil {
+		return nil, newGormError("%v", err)
+	}
+
+	serversMap := make(map[uint64]model.ServerOnlineSummary, len(visibleServers))
+	for _, srv := range visibleServers {
+		sessions := sessionsByServer[srv.ID]
+		periods := model.ClipOnlineSessions(sessions, windowStart, windowEnd)
+
+		// 计算该台服务器的有效统计起点：
+		// 早于该时刻的日期不计入分母（前端以中性灰显示“暂无统计”），避免误判为离线。
+		var dataStart time.Time
+		if !globalEarliest.IsZero() {
+			dataStart = globalEarliest
+		}
+		if !srv.CreatedAt.IsZero() {
+			createdUTC := srv.CreatedAt.UTC()
+			if dataStart.IsZero() || createdUTC.After(dataStart) {
+				dataStart = createdUTC
+			}
+		}
+		if len(sessions) > 0 {
+			firstSess := sessions[0].StartedAt.UTC()
+			if dataStart.IsZero() || firstSess.Before(dataStart) {
+				dataStart = firstSess
+			}
+		}
+		if !dataStart.IsZero() && dataStart.Before(windowStart) {
+			dataStart = windowStart
+		}
+
+		daily, totalOnline, totalTracked, trackedDays, rate := model.BuildDailyOnlineSummary(
+			periods, now, days, loc, dataStart,
+		)
+
+		runtime := srv.RuntimeSnapshot()
+		currentlyOnline := (runtime.Reporting && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= model.OnlineActiveWindow) || runtime.IsUDPAlive(now)
+
+		serversMap[srv.ID] = model.ServerOnlineSummary{
+			ServerID:           srv.ID,
+			OnlineRate:         rate,
+			TotalOnlineSeconds: totalOnline,
+			TrackedSeconds:     totalTracked,
+			TrackedDays:        trackedDays,
+			CurrentlyOnline:    currentlyOnline,
+			Daily:              daily,
+		}
+	}
+
+	return &model.OnlineSummaryResponse{
+		Days:        days,
+		MaxDays:     maxDays,
+		Timezone:    loc.String(),
+		WindowStart: windowStart,
+		WindowEnd:   windowEnd,
+		Servers:     serversMap,
 	}, nil
 }
 

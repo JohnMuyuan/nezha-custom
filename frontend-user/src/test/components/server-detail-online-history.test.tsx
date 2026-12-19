@@ -94,24 +94,24 @@ describe("ServerDetailOnlineHistory", () => {
 	it.each([
 		"guest",
 		"pending",
-	])("locks longer windows for %s sessions before any rejected history request", async (session) => {
+	])("allows %s sessions to switch up to configured 30d window", async (session) => {
 		if (session === "guest")
 			apiMocks.fetchLoginUser.mockRejectedValue(new Error("unauthorized"));
 		if (session === "pending")
 			apiMocks.fetchLoginUser.mockReturnValue(new Promise(() => undefined));
 		apiMocks.fetchServerOnlineHistory.mockResolvedValue(
-			onlineHistoryResponse(),
+			onlineHistoryResponse(30),
 		);
 		renderWithQuery(<ServerDetailOnlineHistory server_id="7" />);
 		await screen.findByText("serverOnlineHistory.dailyOnline");
 		const user = userEvent.setup();
 		for (const days of [7, 30]) {
 			const option = screen.getByText(`serverOnlineHistory.days${days}`);
-			expect(option.parentElement).toHaveAttribute("aria-disabled", "true");
+			expect(option.parentElement).toHaveAttribute("aria-disabled", "false");
 			await user.click(option);
 		}
-		expect(apiMocks.fetchServerOnlineHistory).toHaveBeenCalledTimes(1);
-		expect(apiMocks.fetchServerOnlineHistory).toHaveBeenCalledWith(7, 1);
+		expect(apiMocks.fetchServerOnlineHistory).toHaveBeenCalledWith(7, 7);
+		expect(apiMocks.fetchServerOnlineHistory).toHaveBeenCalledWith(7, 30);
 	});
 
 	it("unlocks longer windows for a confirmed identity without readable cookies", async () => {

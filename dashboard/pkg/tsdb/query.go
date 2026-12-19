@@ -3,6 +3,7 @@ package tsdb
 import (
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -826,6 +827,147 @@ func (db *TSDB) queryAllServiceMetric(metric MetricType, tr storage.TimeRange) (
 
 	if err := search.Error(); err != nil {
 		return nil, err
+	}
+
+	return result, nil
+}
+
+// QueryAllServiceBucketedPoints 流式扫描并按时间桶即时聚合所有服务器×探测目标的延迟与状态，
+// 专为 7d / 30d 全节点延迟总览设计，避免在低内存容器上将数千万原始样本全量载入内存。
+func (db *TSDB) QueryAllServiceBucketedPoints(since, now time.Time, bucketMs int64) (map[uint64]map[uint64][]RawServicePoint, error) {
+	if bucketMs <= 0 {
+		return db.QueryAllServiceRawPoints(since, now)
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return nil, fmt.Errorf("TSDB is closed")
+	}
+
+	tr := storage.TimeRange{
+		MinTimestamp: since.UnixMilli(),
+		MaxTimestamp: now.UnixMilli(),
+	}
+
+	type bucketAgg struct {
+		delaySum    float64
+		delayCount  int
+		statusSum   float64
+		statusCount int
+	}
+	type pairKey struct {
+		serverID  uint64
+		serviceID uint64
+	}
+	merged := make(map[pairKey]map[int64]*bucketAgg)
+
+	scan := func(metric MetricType, isDelay bool) error {
+		tfs := storage.NewTagFilters()
+		if err := tfs.Add(nil, []byte(metric), false, false); err != nil {
+			return err
+		}
+		deadline := uint64(time.Now().Add(30 * time.Second).Unix())
+		var search storage.Search
+		search.Init(nil, db.storage, []*storage.TagFilters{tfs}, tr, 100000, deadline)
+		defer search.MustClose()
+
+		var timestamps []int64
+		var values []float64
+
+		for search.NextMetricBlock() {
+			mbr := search.MetricBlockRef
+			var block storage.Block
+			mbr.BlockRef.MustReadBlock(&block)
+
+			mn := storage.GetMetricName()
+			if err := mn.Unmarshal(mbr.MetricName); err != nil {
+				storage.PutMetricName(mn)
+				continue
+			}
+			serverIDBytes := mn.GetTagValue("server_id")
+			serviceIDBytes := mn.GetTagValue("service_id")
+			if len(serverIDBytes) == 0 || len(serviceIDBytes) == 0 {
+				storage.PutMetricName(mn)
+				continue
+			}
+			serverID, err1 := strconv.ParseUint(string(serverIDBytes), 10, 64)
+			serviceID, err2 := strconv.ParseUint(string(serviceIDBytes), 10, 64)
+			storage.PutMetricName(mn)
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			if err := block.UnmarshalData(); err != nil {
+				continue
+			}
+
+			timestamps = timestamps[:0]
+			values = values[:0]
+			timestamps, values = block.AppendRowsWithTimeRangeFilter(timestamps, values, tr)
+			if len(timestamps) == 0 {
+				continue
+			}
+
+			pk := pairKey{serverID: serverID, serviceID: serviceID}
+			bMap := merged[pk]
+			if bMap == nil {
+				bMap = make(map[int64]*bucketAgg)
+				merged[pk] = bMap
+			}
+
+			for i := range timestamps {
+				v := model.FiniteStateValue(values[i])
+				bKey := (timestamps[i] / bucketMs) * bucketMs
+				agg := bMap[bKey]
+				if agg == nil {
+					agg = &bucketAgg{}
+					bMap[bKey] = agg
+				}
+				if isDelay {
+					if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+						agg.delaySum += v
+						agg.delayCount++
+					}
+				} else {
+					clamped := math.Max(0, math.Min(1, v))
+					agg.statusSum += clamped
+					agg.statusCount++
+				}
+			}
+		}
+		return search.Error()
+	}
+
+	if err := scan(MetricServiceDelay, true); err != nil {
+		return nil, fmt.Errorf("failed to scan bucketed delay data: %w", err)
+	}
+	if err := scan(MetricServiceStatus, false); err != nil {
+		return nil, fmt.Errorf("failed to scan bucketed status data: %w", err)
+	}
+
+	result := make(map[uint64]map[uint64][]RawServicePoint)
+	for pk, bMap := range merged {
+		pts := make([]RawServicePoint, 0, len(bMap))
+		for ts, agg := range bMap {
+			pt := RawServicePoint{Timestamp: ts}
+			if agg.delayCount > 0 {
+				pt.Delay = agg.delaySum / float64(agg.delayCount)
+				pt.HasDelay = true
+			}
+			if agg.statusCount > 0 {
+				pt.Status = agg.statusSum / float64(agg.statusCount)
+				pt.HasStatus = true
+			}
+			if pt.HasDelay || pt.HasStatus {
+				pts = append(pts, pt)
+			}
+		}
+		sort.Slice(pts, func(i, j int) bool {
+			return pts[i].Timestamp < pts[j].Timestamp
+		})
+		if result[pk.serverID] == nil {
+			result[pk.serverID] = make(map[uint64][]RawServicePoint)
+		}
+		result[pk.serverID][pk.serviceID] = pts
 	}
 
 	return result, nil

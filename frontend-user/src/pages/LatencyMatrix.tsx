@@ -6,7 +6,6 @@ import {
 	ExternalLink,
 	Flame,
 	Gauge,
-	Lock,
 	Pin,
 	RefreshCw,
 	Search,
@@ -49,7 +48,6 @@ import {
 	selectGroupServerIds,
 	selectGroupTabs,
 } from "@/features/servers/selectors";
-import { useLoginUser } from "@/hooks/use-login-user";
 import { fetchLatencyOverview, fetchServerGroup } from "@/lib/nezha-api";
 import { useRuntimeConfig } from "@/lib/runtime-config";
 import { cn } from "@/lib/utils";
@@ -144,7 +142,6 @@ export default function LatencyMatrix() {
 	const { t } = useTranslation();
 	const captionId = useId();
 	const searchId = useId();
-	const { isAuthenticated: isLogin } = useLoginUser();
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
 
 	const [period, setPeriod] = useState<LatencyPeriod>("1h");
@@ -159,12 +156,6 @@ export default function LatencyMatrix() {
 		null,
 	);
 	const [pinnedServerIds, setPinnedServerIds] = useState<number[] | null>(null);
-
-	useEffect(() => {
-		if (!isLogin && period === "7d") {
-			setPeriod("1d");
-		}
-	}, [isLogin, period]);
 
 	const {
 		data: overviewResp,
@@ -362,17 +353,13 @@ export default function LatencyMatrix() {
 		[],
 	);
 
-	const periodOptions: { value: LatencyPeriod; label: string; loginOnly?: boolean }[] =
-		[
-			{ value: "1h", label: t("latencyMatrix.period1h", "1 小时") },
-			{ value: "6h", label: t("latencyMatrix.period6h", "6 小时") },
-			{ value: "1d", label: t("latencyMatrix.period1d", "24 小时") },
-			{
-				value: "7d",
-				label: t("latencyMatrix.period7d", "7 天"),
-				loginOnly: true,
-			},
-		];
+	const periodOptions: { value: LatencyPeriod; label: string }[] = [
+		{ value: "1h", label: t("latencyMatrix.period1h", "1 小时") },
+		{ value: "6h", label: t("latencyMatrix.period6h", "6 小时") },
+		{ value: "1d", label: t("latencyMatrix.period1d", "24 小时") },
+		{ value: "7d", label: t("latencyMatrix.period7d", "7 天") },
+		{ value: "30d", label: t("latencyMatrix.period30d", "30 天") },
+	];
 
 	const generatedAtText = useMemo(() => {
 		const ts = overviewResp?.data?.generated_at;
@@ -415,49 +402,30 @@ export default function LatencyMatrix() {
 
 				<div className="flex flex-wrap items-center gap-2">
 					{/* Period selector */}
-					<TooltipProvider delayDuration={120}>
-						<fieldset
-							aria-label={t("latencyMatrix.periodLabel", "统计时间窗口")}
-							className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-muted/70 p-0.5"
-						>
-							{periodOptions.map((opt) => {
-								const locked = !!opt.loginOnly && !isLogin;
-								const active = period === opt.value;
-								const btn = (
-									<button
-										key={opt.value}
-										type="button"
-										disabled={locked}
-										aria-pressed={active}
-										onClick={() => {
-											if (!locked) setPeriod(opt.value);
-										}}
-										className={cn(
-											"inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-											active
-												? "bg-card text-foreground shadow-2xs"
-												: "text-muted-foreground hover:text-foreground",
-											locked && "cursor-not-allowed opacity-45",
-										)}
-									>
-										{locked && <Lock className="h-3 w-3" aria-hidden="true" />}
-										<span>{opt.label}</span>
-									</button>
-								);
-								if (!locked) return btn;
-								return (
-									<Tooltip key={opt.value}>
-										<TooltipTrigger asChild>
-											<span>{btn}</span>
-										</TooltipTrigger>
-										<TooltipContent>
-											{t("monitor.loginRequired", "请登录后查看")}
-										</TooltipContent>
-									</Tooltip>
-								);
-							})}
-						</fieldset>
-					</TooltipProvider>
+					<fieldset
+						aria-label={t("latencyMatrix.periodLabel", "统计时间窗口")}
+						className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-muted/70 p-0.5"
+					>
+						{periodOptions.map((opt) => {
+							const active = period === opt.value;
+							return (
+								<button
+									key={opt.value}
+									type="button"
+									aria-pressed={active}
+									onClick={() => setPeriod(opt.value)}
+									className={cn(
+										"inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+										active
+											? "bg-card text-foreground shadow-2xs"
+											: "text-muted-foreground hover:text-foreground",
+									)}
+								>
+									<span>{opt.label}</span>
+								</button>
+							);
+						})}
+					</fieldset>
 
 					<button
 						type="button"

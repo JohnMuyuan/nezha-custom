@@ -18,21 +18,25 @@ import (
 
 const (
 	latencyOverviewCacheTTL       = 15 * time.Second
+	latencyOverviewLongCacheTTL   = 60 * time.Second
 	latencyOverviewSparklineCount = 40
 	latencyOverviewOnlineWindow   = 30 * time.Second
 )
 
 type latencyPeriodSpec struct {
-	name          string
-	duration      time.Duration
-	requiresLogin bool
+	name               string
+	duration           time.Duration
+	requiresLogin      bool
+	downsampleBucketMs int64
+	cacheTTL           time.Duration
 }
 
 var latencyPeriodSpecs = map[string]latencyPeriodSpec{
-	"1h": {name: "1h", duration: 1 * time.Hour, requiresLogin: false},
-	"6h": {name: "6h", duration: 6 * time.Hour, requiresLogin: false},
-	"1d": {name: "1d", duration: 24 * time.Hour, requiresLogin: false},
-	"7d": {name: "7d", duration: 7 * 24 * time.Hour, requiresLogin: true},
+	"1h":  {name: "1h", duration: 1 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
+	"6h":  {name: "6h", duration: 6 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
+	"1d":  {name: "1d", duration: 24 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
+	"7d":  {name: "7d", duration: 7 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((30 * time.Minute) / time.Millisecond), cacheTTL: latencyOverviewLongCacheTTL},
+	"30d": {name: "30d", duration: 30 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((2 * time.Hour) / time.Millisecond), cacheTTL: latencyOverviewLongCacheTTL},
 }
 
 type cachedLatencyOverview struct {
@@ -51,7 +55,7 @@ func parseLatencyOverviewPeriod(raw string) (latencyPeriodSpec, error) {
 	}
 	spec, ok := latencyPeriodSpecs[raw]
 	if !ok {
-		return latencyPeriodSpec{}, fmt.Errorf("invalid period: %s, expected 1h, 6h, 1d, or 7d", raw)
+		return latencyPeriodSpec{}, fmt.Errorf("invalid period: %s, expected 1h, 6h, 1d, 7d, or 30d", raw)
 	}
 	return spec, nil
 }
@@ -62,7 +66,7 @@ func parseLatencyOverviewPeriod(raw string) (latencyPeriodSpec, error) {
 // @Schemes
 // @Description Aggregated latency, jitter, packet loss, stability score, and sparklines across all visible servers and monitors
 // @Tags common
-// @Param period query string false "Time period: 1h, 6h, 1d, 7d (default: 1h)"
+// @Param period query string false "Time period: 1h, 6h, 1d, 7d, 30d (default: 1h)"
 // @Produce json
 // @Success 200 {object} model.CommonResponse[model.LatencyOverviewResponse]
 // @Router /service/latency-overview [get]
@@ -72,9 +76,10 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 		return nil, err
 	}
 
-	_, isMember := c.Get(model.CtxKeyAuthorizedUser)
-	if spec.requiresLogin && !isMember {
-		return nil, singleton.Localizer.ErrorT("unauthorized: only up to 1d data available for guests")
+	if spec.requiresLogin {
+		if _, isMember := c.Get(model.CtxKeyAuthorizedUser); !isMember {
+			return nil, singleton.Localizer.ErrorT("unauthorized: only up to 1d data available for guests")
+		}
 	}
 
 	cacheKey := fmt.Sprintf("latency-overview::%s::%s", spec.name, serviceResponseCacheKey(c))
@@ -102,9 +107,13 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 				}
 			}
 		}
+		ttl := spec.cacheTTL
+		if ttl <= 0 {
+			ttl = latencyOverviewCacheTTL
+		}
 		latencyOverviewCache[cacheKey] = cachedLatencyOverview{
 			resp:      resp,
-			expiresAt: time.Now().Add(latencyOverviewCacheTTL),
+			expiresAt: time.Now().Add(ttl),
 		}
 		latencyOverviewCacheMu.Unlock()
 		return resp, nil
@@ -171,7 +180,11 @@ func buildLatencyOverview(c *gin.Context, spec latencyPeriodSpec, now time.Time)
 	var rawByServer map[uint64]map[uint64][]tsdb.RawServicePoint
 	var err error
 	if singleton.TSDBEnabled() {
-		rawByServer, err = singleton.TSDBShared.QueryAllServiceRawPoints(since, now)
+		if spec.downsampleBucketMs > 0 {
+			rawByServer, err = singleton.TSDBShared.QueryAllServiceBucketedPoints(since, now, spec.downsampleBucketMs)
+		} else {
+			rawByServer, err = singleton.TSDBShared.QueryAllServiceRawPoints(since, now)
+		}
 	} else {
 		rawByServer, err = queryAllServiceRawPointsFromDB(since)
 	}

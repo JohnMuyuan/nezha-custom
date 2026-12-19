@@ -69,12 +69,6 @@ export function NetworkChart({
 	const [period, setPeriod] = React.useState<MonitorPeriod>("1d");
 	const { isAuthenticated: isLogin } = useLoginUser();
 
-	React.useEffect(() => {
-		if (!isLogin && period !== "1d") {
-			setPeriod("1d");
-		}
-	}, [isLogin, period]);
-
 	const {
 		data: monitorData,
 		isPending,
@@ -185,7 +179,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 	isPeriodLoading,
 	period,
 	onPeriodChange,
-	isLogin,
+	isLogin: _isLogin,
 }: {
 	chartDataKey: string[];
 	chartConfig: ChartConfig;
@@ -195,7 +189,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 	isPeriodLoading: boolean;
 	period: MonitorPeriod;
 	onPeriodChange: (period: MonitorPeriod) => void;
-	isLogin: boolean;
+	isLogin?: boolean;
 }) {
 	const { t } = useTranslation();
 	const [showPeriodLoading, setShowPeriodLoading] = React.useState(false);
@@ -767,7 +761,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 								/>
 							)}
 							{TIME_RANGE_OPTIONS.map((option, index) => {
-								const isLocked = !isLogin && option.value !== "1d";
+								const isLocked = false;
 								const optionItem = (
 									<div
 										ref={setItemRef(index)}

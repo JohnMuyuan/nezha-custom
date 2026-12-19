@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import { CardUptimeBar } from "@/components/CardUptimeBar";
 import ServerFlag from "@/components/ServerFlag";
 import ServerUsageBar from "@/components/ServerUsageBar";
 import { formatBytes } from "@/lib/format";
@@ -59,7 +60,7 @@ function ServerCardInline({
 		<section>
 			<Card
 				className={cn(
-					"flex w-full min-w-[900px] cursor-pointer items-center justify-start gap-3 p-3 transition-all hover:shadow-sm hover:ring-stone-300 md:px-5 lg:flex-row dark:hover:ring-stone-700",
+					"flex w-full min-w-[900px] cursor-pointer flex-col gap-2 p-3 transition-all hover:shadow-sm hover:ring-stone-300 md:px-5 dark:hover:ring-stone-700",
 					{
 						"bg-card/70": customBackgroundImage,
 					},
@@ -69,10 +70,11 @@ function ServerCardInline({
 				onPointerDown={preloadServerDetail}
 				onFocus={preloadServerDetail}
 			>
-				<section
-					className={cn("grid items-center gap-2 lg:w-36")}
-					style={{ gridTemplateColumns: "auto auto 1fr" }}
-				>
+				<div className="flex w-full items-center justify-start gap-3">
+					<section
+						className={cn("grid items-center gap-2 lg:w-36")}
+						style={{ gridTemplateColumns: "auto auto 1fr" }}
+					>
 					<span className="h-2 w-2 shrink-0 rounded-full bg-green-500 self-center"></span>
 					<div
 						className={cn(
@@ -200,12 +202,14 @@ function ServerCardInline({
 						<PlanInfo parsedData={parsedData} server={serverInfo} />
 					)}
 				</div>
+				</div>
+				<CardUptimeBar serverId={serverInfo.id} compact />
 			</Card>
 		</section>
 	) : (
 		<Card
 			className={cn(
-				"flex  min-h-[61px] min-w-[900px] items-center justify-start p-3 md:px-5 flex-row cursor-pointer hover:bg-accent/50 transition-colors",
+				"flex min-h-[61px] min-w-[900px] flex-col gap-2 p-3 md:px-5 cursor-pointer hover:bg-accent/50 transition-colors",
 				{
 					"bg-card/70": customBackgroundImage,
 				},
@@ -215,10 +219,11 @@ function ServerCardInline({
 			onPointerDown={preloadServerDetail}
 			onFocus={preloadServerDetail}
 		>
-			<section
-				className={cn("grid items-center gap-2 w-40")}
-				style={{ gridTemplateColumns: "auto auto 1fr" }}
-			>
+			<div className="flex w-full items-center justify-start">
+				<section
+					className={cn("grid items-center gap-2 w-40")}
+					style={{ gridTemplateColumns: "auto auto 1fr" }}
+				>
 				<span className="h-2 w-2 shrink-0 rounded-full bg-red-500 self-center"></span>
 				<div
 					className={cn(
@@ -246,6 +251,8 @@ function ServerCardInline({
 			{parsedData?.planDataMod && (
 				<PlanInfo parsedData={parsedData} server={serverInfo} />
 			)}
+			</div>
+			<CardUptimeBar serverId={serverInfo.id} compact />
 		</Card>
 	);
 }

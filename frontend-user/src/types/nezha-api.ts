@@ -243,7 +243,37 @@ export interface OnlineHistoryResponse {
 	data: OnlineHistoryData;
 }
 
-export type LatencyPeriod = "1h" | "6h" | "1d" | "7d";
+export interface DailyOnlineSummaryDay {
+	date: string;
+	online_seconds: number;
+	tracked_seconds: number;
+}
+
+export interface ServerOnlineSummary {
+	server_id: number;
+	online_rate: number | null;
+	total_online_seconds: number;
+	tracked_seconds: number;
+	tracked_days: number;
+	currently_online: boolean;
+	daily: DailyOnlineSummaryDay[];
+}
+
+export interface OnlineSummaryData {
+	days: number;
+	max_days: number;
+	timezone?: string;
+	window_start: string;
+	window_end: string;
+	servers: Record<string, ServerOnlineSummary>;
+}
+
+export interface OnlineSummaryResponse {
+	success: boolean;
+	data: OnlineSummaryData;
+}
+
+export type LatencyPeriod = "1h" | "6h" | "1d" | "7d" | "30d";
 
 export interface LatencySparkPoint {
 	ts: number;

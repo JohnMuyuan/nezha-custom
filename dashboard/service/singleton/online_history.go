@@ -497,3 +497,63 @@ func (r *OnlineHistoryRecorder) Sessions(serverID uint64, start, end time.Time) 
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].StartedAt.Before(sessions[j].StartedAt) })
 	return sessions, nil
 }
+
+// SessionsByServers 一次性批量查询多台服务器在 [start, end) 范围内的在线会话，
+// 同时返回 online_sessions 表中最早的记录时刻（用于区分“尚未开始记录”与“全天离线”）。
+func (r *OnlineHistoryRecorder) SessionsByServers(serverIDs []uint64, start, end time.Time) (map[uint64][]model.OnlineSession, time.Time, error) {
+	grouped := make(map[uint64][]model.OnlineSession, len(serverIDs))
+	if len(serverIDs) == 0 {
+		return grouped, time.Time{}, nil
+	}
+	if r != nil {
+		r.dbMu.Lock()
+		defer r.dbMu.Unlock()
+		if !r.ensureRestored() {
+			return nil, time.Time{}, fmt.Errorf("online history recovery unavailable")
+		}
+	}
+
+	var globalEarliest time.Time
+	var earliestRow model.OnlineSession
+	if err := DB.Select("started_at").Order("started_at ASC").Limit(1).Find(&earliestRow).Error; err == nil && !earliestRow.StartedAt.IsZero() {
+		globalEarliest = earliestRow.StartedAt.UTC()
+	}
+
+	for _, ongoing := range []bool{false, true} {
+		for offset := 0; offset < len(serverIDs); offset += onlineHistoryBatchSize {
+			batch := serverIDs[offset:min(offset+onlineHistoryBatchSize, len(serverIDs))]
+			var rows []model.OnlineSession
+			q := DB.Where("server_id IN ? AND ongoing = ?", batch, ongoing)
+			if ongoing {
+				q = q.Where("started_at < ?", end.UTC())
+			} else {
+				q = q.Where("ended_at > ?", start.UTC())
+			}
+			if err := q.Find(&rows).Error; err != nil {
+				return nil, time.Time{}, err
+			}
+			for _, row := range rows {
+				grouped[row.ServerID] = append(grouped[row.ServerID], row)
+			}
+		}
+	}
+
+	for sid, sessions := range grouped {
+		if r != nil && len(r.closing[sid]) > 0 {
+			endings := make(map[uint64]time.Time, len(r.closing[sid]))
+			for _, pending := range r.closing[sid] {
+				endings[pending.id] = pending.end
+			}
+			for i := range sessions {
+				if closeEnd, ok := endings[sessions[i].ID]; ok {
+					sessions[i].Ongoing = false
+					sessions[i].EndedAt = closeEnd
+				}
+			}
+		}
+		sort.Slice(sessions, func(i, j int) bool { return sessions[i].StartedAt.Before(sessions[j].StartedAt) })
+		grouped[sid] = sessions
+	}
+
+	return grouped, globalEarliest, nil
+}

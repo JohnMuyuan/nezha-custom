@@ -11,7 +11,6 @@ import {
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useActiveIndicator } from "@/hooks/use-active-indicator";
-import { useLoginUser } from "@/hooks/use-login-user";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useWebSocketContext } from "@/hooks/use-websocket-context";
 import { fetchServerOnlineHistory } from "@/lib/nezha-api";
@@ -248,7 +247,6 @@ export default function ServerDetailOnlineHistory({
 }) {
 	const { t } = useTranslation();
 	const { lastData } = useWebSocketContext();
-	const { isAuthenticated: isLogin } = useLoginUser();
 	const [days, setDays] = useState(DAY_OPTIONS[0]);
 	const [guestMaxDays, setGuestMaxDays] = useState<number | null>(null);
 	const [periodMode, setPeriodMode] = useState<PeriodMode>("online");
@@ -256,10 +254,7 @@ export default function ServerDetailOnlineHistory({
 	// 桌面为四列，手机为两行指标，两端统一使用在线率进度条。
 	const isDesktop = useMediaQuery("(min-width: 768px)");
 
-	const requestDays = isLogin && guestMaxDays !== 1 ? days : 1;
-	useEffect(() => {
-		if (!isLogin) setDays(1);
-	}, [isLogin]);
+	const requestDays = guestMaxDays !== null ? Math.min(days, guestMaxDays) : days;
 
 	const {
 		data: historyData,
@@ -270,10 +265,8 @@ export default function ServerDetailOnlineHistory({
 		queryKey: ["online-history", server_id, requestDays],
 		queryFn: () => fetchServerOnlineHistory(Number(server_id), requestDays),
 		// 只在同一节点切换天数时保留内容，不能把上一节点历史与当前实时状态混合。
-		placeholderData: isLogin
-			? (previousData, previousQuery) =>
-					previousQuery?.queryKey[1] === server_id ? previousData : undefined
-			: undefined,
+		placeholderData: (previousData, previousQuery) =>
+			previousQuery?.queryKey[1] === server_id ? previousData : undefined,
 		refetchOnMount: true,
 		refetchOnWindowFocus: true,
 		refetchInterval: 60000,
@@ -372,9 +365,7 @@ export default function ServerDetailOnlineHistory({
 				)}
 				<DaysSelector
 					selectedDays={requestDays}
-					maxDays={
-						isLogin ? (guestMaxDays ?? online?.max_days ?? DAY_OPTIONS[2]) : 1
-					}
+					maxDays={guestMaxDays ?? online?.max_days ?? DAY_OPTIONS[2]}
 					onDaysChange={(nextDays) => {
 						setDays(nextDays);
 						setVisibleDays(PERIODS_INITIAL_DAYS);

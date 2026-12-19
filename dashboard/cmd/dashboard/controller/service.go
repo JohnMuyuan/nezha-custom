@@ -161,17 +161,11 @@ func getServiceHistory(c *gin.Context) (*model.ServiceHistoryResponse, error) {
 		return nil, singleton.Localizer.ErrorT("service not found")
 	}
 
-	// 解析时间范围
+	// 解析时间范围（允许游客查询 1d / 7d / 30d 网络延迟历史）
 	periodStr := c.DefaultQuery("period", "1d")
 	period, err := tsdb.ParseQueryPeriod(periodStr)
 	if err != nil {
 		return nil, err
-	}
-
-	// 权限检查：未登录用户只能查看 1d 数据
-	_, isMember := c.Get(model.CtxKeyAuthorizedUser)
-	if !isMember && period != tsdb.Period1Day {
-		return nil, singleton.Localizer.ErrorT("unauthorized: only 1d data available for guests")
 	}
 
 	response := &model.ServiceHistoryResponse{
@@ -384,18 +378,11 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	if !ok || server == nil || !userCanViewServer(c, server) {
 		return nil, singleton.Localizer.ErrorT("server not found")
 	}
-	_, isMember := c.Get(model.CtxKeyAuthorizedUser)
-
-	// 解析时间范围
+	// 解析时间范围（允许游客查询 1d / 7d / 30d 节点网络延迟）
 	periodStr := c.DefaultQuery("period", "1d")
 	period, err := tsdb.ParseQueryPeriod(periodStr)
 	if err != nil {
 		return nil, err
-	}
-
-	// 权限检查：未登录用户只能查看 1d 数据
-	if !isMember && period != tsdb.Period1Day {
-		return nil, singleton.Localizer.ErrorT("unauthorized: only 1d data available for guests")
 	}
 
 	allServices := singleton.ServiceSentinelShared.GetSortedList()

@@ -2,6 +2,7 @@ package model
 
 import (
 	"gorm.io/gorm"
+	"math"
 	"sort"
 	"time"
 )
@@ -9,9 +10,10 @@ import (
 // 在线统计窗口的取值边界（天）。后台管理端可设置统计范围，查询窗口不允许
 // 超过该设置，历史数据按该设置做保留清理。
 const (
-	DefaultOnlineStatsDays = 7
-	MinOnlineStatsDays     = 7
-	MaxOnlineStatsDays     = 3650
+	DefaultOnlineStatsDays  = 7
+	GuestMaxOnlineStatsDays = 30
+	MinOnlineStatsDays      = 7
+	MaxOnlineStatsDays      = 3650
 )
 
 // OnlineActiveWindow 服务器状态上报距该窗口内视为在线。与 MCP server.list
@@ -76,6 +78,150 @@ type OnlineHistoryResponse struct {
 	LastActive *time.Time        `json:"last_active,omitempty"`
 	Periods    []OnlinePeriod    `json:"periods"`
 	Daily      []DailyOnlineStat `json:"daily"`
+}
+
+// DailyOnlineSummaryDay 是首页卡片 30 天在线率条的单日聚合数据。
+// TrackedSeconds 为 0 表示该日尚无统计记录（早于服务器创建或系统开始记录时刻）。
+type DailyOnlineSummaryDay struct {
+	Date           string `json:"date"`
+	OnlineSeconds  uint64 `json:"online_seconds"`
+	TrackedSeconds uint64 `json:"tracked_seconds"`
+}
+
+// ServerOnlineSummary 是单台服务器在首页卡片展示用的最近 N 天在线率摘要。
+type ServerOnlineSummary struct {
+	ServerID           uint64                  `json:"server_id"`
+	OnlineRate         *float64                `json:"online_rate"`
+	TotalOnlineSeconds uint64                  `json:"total_online_seconds"`
+	TrackedSeconds     uint64                  `json:"tracked_seconds"`
+	TrackedDays        int                     `json:"tracked_days"`
+	CurrentlyOnline    bool                    `json:"currently_online"`
+	Daily              []DailyOnlineSummaryDay `json:"daily"`
+}
+
+// OnlineSummaryResponse 批量返回所有可见服务器的最近 N 天在线率摘要。
+type OnlineSummaryResponse struct {
+	Days        int                            `json:"days"`
+	MaxDays     int                            `json:"max_days"`
+	Timezone    string                         `json:"timezone"`
+	WindowStart time.Time                      `json:"window_start"`
+	WindowEnd   time.Time                      `json:"window_end"`
+	Servers     map[uint64]ServerOnlineSummary `json:"servers"`
+}
+
+// OnlineSummaryWindowStart 返回覆盖最近 days 个自然日（含今天）的起始日界。
+func OnlineSummaryWindowStart(now time.Time, days int, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if days < 1 {
+		days = 1
+	}
+	nowLoc := now.In(loc)
+	todayDate := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, time.UTC)
+	firstDate := todayDate.AddDate(0, 0, -(days - 1))
+	return onlineCalendarBoundary(firstDate, loc).UTC()
+}
+
+// BuildDailyOnlineSummary 按面板时区生成恰好 days 个自然日（从 days-1 天前到今天）的在线率明细。
+// dataStart 表示该服务器最早的有效统计起点；早于 dataStart 的日期 TrackedSeconds=0（未统计），
+// 避免新机或刚开启在线统计功能时将无数据日期误标为红色离线。
+func BuildDailyOnlineSummary(
+	periods []OnlinePeriod,
+	now time.Time,
+	days int,
+	loc *time.Location,
+	dataStart time.Time,
+) (daily []DailyOnlineSummaryDay, totalOnline uint64, totalTracked uint64, trackedDays int, rate *float64) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if days < 1 {
+		days = 1
+	}
+	nowUTC := now.UTC()
+	nowLoc := now.In(loc)
+	todayDate := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, time.UTC)
+	firstDate := todayDate.AddDate(0, 0, -(days - 1))
+
+	daily = make([]DailyOnlineSummaryDay, 0, days)
+	dayStarts := make([]time.Time, 0, days)
+	dayEnds := make([]time.Time, 0, days)
+
+	for i := 0; i < days; i++ {
+		d := firstDate.AddDate(0, 0, i)
+		start := onlineCalendarBoundary(d, loc).UTC()
+		end := onlineCalendarBoundary(d.AddDate(0, 0, 1), loc).UTC()
+		if end.After(nowUTC) {
+			end = nowUTC
+		}
+		if !start.Before(end) {
+			end = start
+		}
+		dayStarts = append(dayStarts, start)
+		dayEnds = append(dayEnds, end)
+		daily = append(daily, DailyOnlineSummaryDay{Date: d.Format("2006-01-02")})
+	}
+
+	dayDurations := make([]time.Duration, len(daily))
+	for _, p := range periods {
+		pStart := p.Start.UTC()
+		pEnd := p.End.UTC()
+		if !pStart.Before(pEnd) {
+			continue
+		}
+		i := sort.Search(len(dayStarts), func(idx int) bool {
+			return dayStarts[idx].After(pStart)
+		}) - 1
+		if i < 0 {
+			i = 0
+		}
+		for ; i < len(dayStarts) && dayStarts[i].Before(pEnd); i++ {
+			overlapStart := maxTime(pStart, dayStarts[i])
+			overlapEnd := minTime(pEnd, dayEnds[i])
+			if overlapStart.Before(overlapEnd) {
+				dayDurations[i] += overlapEnd.Sub(overlapStart)
+			}
+		}
+	}
+
+	var dataStartUTC time.Time
+	if !dataStart.IsZero() {
+		dataStartUTC = dataStart.UTC()
+	}
+
+	for i := range daily {
+		var trackedDur time.Duration
+		if !dataStartUTC.IsZero() && dayEnds[i].After(dataStartUTC) {
+			tStart := maxTime(dayStarts[i], dataStartUTC)
+			if tStart.Before(dayEnds[i]) {
+				trackedDur = dayEnds[i].Sub(tStart)
+			}
+		}
+		// 若该日已有实际在线会话但因时钟误差早于 dataStart，仍按实际在线时长补足 trackedDur
+		if dayDurations[i] > trackedDur {
+			trackedDur = dayDurations[i]
+		}
+		onlineSec := uint64(dayDurations[i].Seconds())
+		trackedSec := uint64(trackedDur.Seconds())
+		if onlineSec > trackedSec {
+			onlineSec = trackedSec
+		}
+		daily[i].OnlineSeconds = onlineSec
+		daily[i].TrackedSeconds = trackedSec
+		if trackedSec > 0 {
+			trackedDays++
+			totalOnline += onlineSec
+			totalTracked += trackedSec
+		}
+	}
+
+	if totalTracked > 0 {
+		v := math.Min(100, math.Max(0, float64(totalOnline)/float64(totalTracked)*100))
+		v = math.Round(v*100) / 100
+		rate = &v
+	}
+	return daily, totalOnline, totalTracked, trackedDays, rate
 }
 
 // ClipOnlineSessions 把与窗口 [windowStart, windowEnd) 相交的会话裁剪成

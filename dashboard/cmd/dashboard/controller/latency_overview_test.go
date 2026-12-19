@@ -1,12 +1,9 @@
 package controller
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -91,18 +88,16 @@ func TestParseLatencyOverviewPeriodAndGuestGuard(t *testing.T) {
 
 	p7d, err := parseLatencyOverviewPeriod("7d")
 	require.NoError(t, err)
-	assert.True(t, p7d.requiresLogin)
+	assert.False(t, p7d.requiresLogin)
+	assert.Greater(t, p7d.downsampleBucketMs, int64(0))
+
+	p30d, err := parseLatencyOverviewPeriod("30d")
+	require.NoError(t, err)
+	assert.Equal(t, 30*24*time.Hour, p30d.duration)
+	assert.False(t, p30d.requiresLogin)
+	assert.Greater(t, p30d.downsampleBucketMs, int64(0))
 
 	_, err = parseLatencyOverviewPeriod("99d")
-	assert.Error(t, err)
-
-	// Guest requesting 7d must be rejected
-	ensureLocalizerForStreamTests(t)
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/service/latency-overview?period=7d", nil)
-	_, err = getLatencyOverview(c)
 	assert.Error(t, err)
 }
 

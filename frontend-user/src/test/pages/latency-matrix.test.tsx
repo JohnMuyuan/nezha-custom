@@ -267,7 +267,7 @@ describe("LatencyMatrix page", () => {
 		]);
 	});
 
-	it("switches periods and locks 7d for anonymous guests", async () => {
+	it("switches periods including 7d and 30d for anonymous guests", async () => {
 		const user = userEvent.setup();
 		renderMatrix();
 
@@ -283,6 +283,15 @@ describe("LatencyMatrix page", () => {
 		const btn7d = screen.getByRole("button", {
 			name: /latencyMatrix\.period7d|7 天/,
 		});
-		expect(btn7d).toBeDisabled();
+		expect(btn7d).not.toBeDisabled();
+		await user.click(btn7d);
+		expect(matrixMocks.fetchLatencyOverview).toHaveBeenCalledWith("7d");
+
+		const btn30d = screen.getByRole("button", {
+			name: /latencyMatrix\.period30d|30 天/,
+		});
+		expect(btn30d).not.toBeDisabled();
+		await user.click(btn30d);
+		expect(matrixMocks.fetchLatencyOverview).toHaveBeenCalledWith("30d");
 	});
 });
