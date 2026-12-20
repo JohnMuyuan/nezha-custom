@@ -721,12 +721,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 
 	return (
 		<div className="flex flex-col gap-3.5">
-			<div className="flex flex-wrap items-center justify-between gap-2.5 sm:-mt-4 -mt-2">
-				<div className="flex flex-wrap items-center gap-3">
+			<div className="-mt-2 flex flex-col gap-2.5 sm:-mt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+				<div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-3">
 					<TooltipProvider delayDuration={120}>
 						<div
 							ref={containerRef}
-							className="relative flex items-center gap-1 rounded-full border border-border/60 bg-muted p-0.5 dark:border-border dark:bg-muted/40"
+							className="relative flex items-center gap-0.5 rounded-full border border-border/60 bg-muted p-0.5 sm:gap-1 dark:border-border dark:bg-muted/40"
 						>
 							{indicator && (
 								<div
@@ -794,12 +794,12 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 				</div>
 
 				{hasGroupPresets && (
-					<div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-border/60 bg-muted p-0.5 dark:border-border dark:bg-muted/40">
+					<div className="grid w-full grid-cols-3 gap-0.5 rounded-full border border-border/60 bg-muted p-0.5 sm:inline-flex sm:w-auto dark:border-border dark:bg-muted/40">
 						<button
 							type="button"
 							onClick={clearAllSelections}
 							className={cn(
-								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
+								"cursor-pointer whitespace-nowrap rounded-full px-2 py-1 text-center text-xs font-medium transition-colors sm:px-3",
 								activeCharts.length === 0
 									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
 									: "text-muted-foreground hover:text-foreground",
@@ -813,7 +813,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 								setActiveCharts(isDomesticPresetActive ? [] : domesticKeys)
 							}
 							className={cn(
-								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
+								"cursor-pointer whitespace-nowrap rounded-full px-2 py-1 text-center text-xs font-medium transition-colors sm:px-3",
 								isDomesticPresetActive
 									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
 									: "text-muted-foreground hover:text-foreground",
@@ -827,7 +827,7 @@ export const NetworkChartClient = React.memo(function NetworkChart({
 								setActiveCharts(isOverseasPresetActive ? [] : overseasKeys)
 							}
 							className={cn(
-								"cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors",
+								"cursor-pointer whitespace-nowrap rounded-full px-2 py-1 text-center text-xs font-medium transition-colors sm:px-3",
 								isOverseasPresetActive
 									? "bg-white text-foreground ring-1 ring-border/60 dark:bg-background dark:ring-border/40"
 									: "text-muted-foreground hover:text-foreground",

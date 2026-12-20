@@ -44,8 +44,10 @@ const loadNotFound = () => import("./pages/NotFound");
 const loadLatencyMatrix = () => import("./pages/LatencyMatrix");
 function ServerDetail({
 	configurationLoading,
+	resetKey,
 }: {
 	configurationLoading: boolean;
+	resetKey: string;
 }) {
 	const { t } = useTranslation();
 	if (configurationLoading) return <ServerDetailPageLoading />;
@@ -57,6 +59,7 @@ function ServerDetail({
 			componentProps={{}}
 			fallback={<ServerDetailPageLoading />}
 			title={t("error.detailPageFailed")}
+			resetKey={resetKey}
 		/>
 	);
 }
@@ -201,7 +204,7 @@ const MainApp: React.FC = () => {
 						"bg-background": !customBackgroundImage,
 					})}
 				>
-					<main className="flex z-20 min-h-0 flex-1 flex-col gap-4 p-4 md:p-10 md:pt-8">
+					<main className="flex z-20 min-h-0 flex-1 flex-col gap-4 p-3.5 pb-20 sm:p-4 sm:pb-8 md:p-10 md:pt-8">
 						<RefreshToast />
 						<Header configurationLoading={configurationLoading} />
 						<DashCommand />
@@ -219,7 +222,10 @@ const MainApp: React.FC = () => {
 								<Route
 									path="/server/:id"
 									element={
-										<ServerDetail configurationLoading={configurationLoading} />
+										<ServerDetail
+											configurationLoading={configurationLoading}
+											resetKey={pathname}
+										/>
 									}
 								/>
 								<Route
@@ -230,6 +236,7 @@ const MainApp: React.FC = () => {
 											componentProps={{}}
 											fallback={<ServerDetailPageLoading />}
 											title={t("latencyMatrix.title", "全节点延迟与稳定性总览")}
+											resetKey={pathname}
 										/>
 									}
 								/>
@@ -241,6 +248,7 @@ const MainApp: React.FC = () => {
 											load={loadNotFound}
 											componentProps={{}}
 											fallback={null}
+											resetKey={pathname}
 										/>
 									}
 								/>

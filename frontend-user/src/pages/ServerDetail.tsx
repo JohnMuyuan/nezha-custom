@@ -70,16 +70,16 @@ export default function ServerDetail() {
 	return (
 		<div className="mx-auto w-full max-w-5xl px-0 flex flex-col gap-4 server-info">
 			<ServerDetailOverview server_id={server_id} />
-			<section className="flex items-center my-2 w-full gap-2">
-				<Separator className="flex-1" />
-				<div className="flex items-center justify-center gap-2 shrink-0">
+			<section className="my-2 flex w-full items-center justify-center gap-2">
+				<Separator className="hidden flex-1 sm:block" />
+				<div className="flex max-w-full items-center justify-center">
 					<TabSwitch
 						tabs={tabs}
 						currentTab={currentTab}
 						setCurrentTab={setCurrentTab}
 					/>
 				</div>
-				<Separator className="flex-1" />
+				<Separator className="hidden flex-1 sm:block" />
 			</section>
 
 			{currentTab === "Detail" && (

@@ -84,12 +84,12 @@ export default function GroupSwitch({
 	return (
 		<div
 			ref={scrollRef}
-			className="scrollbar-hidden z-50 flex flex-col items-start overflow-x-scroll rounded-[50px]"
+			className="scrollbar-hidden z-30 flex w-full max-w-full flex-col items-start overflow-x-auto rounded-[50px] touch-pan-x sm:w-auto"
 		>
 			<div
 				ref={containerRef}
 				className={cn(
-					"relative flex items-center gap-1 rounded-[50px] bg-stone-100 p-[3px] dark:bg-stone-800",
+					"relative flex w-max items-center gap-0.5 rounded-[50px] bg-stone-100 p-[3px] sm:gap-1 dark:bg-stone-800",
 					{
 						"bg-stone-100/70 dark:bg-stone-800/70": customBackgroundImage,
 					},
@@ -120,7 +120,7 @@ export default function GroupSwitch({
 							setCurrentTab(tab);
 						}}
 						className={cn(
-							"relative cursor-pointer rounded-3xl px-2.5 py-2 text-[13px] font-semibold transition-all duration-500  ease-in-out hover:text-stone-950  hover:dark:text-stone-50",
+							"relative cursor-pointer rounded-3xl px-2.5 py-1.5 text-xs font-semibold transition-all duration-500 ease-in-out hover:text-stone-950 sm:px-3 sm:py-2 sm:text-[13px] hover:dark:text-stone-50",
 							currentTab === tab
 								? "text-black dark:text-white"
 								: "text-stone-400 dark:text-stone-500",

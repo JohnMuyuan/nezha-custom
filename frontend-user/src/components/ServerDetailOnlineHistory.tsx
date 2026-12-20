@@ -135,7 +135,7 @@ function DaysSelector({
 		<div
 			ref={containerRef}
 			data-testid="days-selector"
-			className="relative flex gap-0.5 flex-wrap p-0.5 bg-muted dark:bg-muted/40 rounded-full w-fit border border-border/60 dark:border-border"
+			className="relative flex w-fit flex-nowrap gap-0.5 rounded-full border border-border/60 bg-muted p-0.5 dark:border-border dark:bg-muted/40"
 		>
 			{indicator && (
 				<div
@@ -166,7 +166,7 @@ function DaysSelector({
 							}
 						}}
 						className={cn(
-							"relative z-20 cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition-colors duration-300",
+							"relative z-20 cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-300 sm:px-3 sm:py-1.5",
 							selectedDays === days
 								? "text-foreground"
 								: "text-muted-foreground hover:text-foreground",
@@ -770,30 +770,32 @@ export default function ServerDetailOnlineHistory({
 							</span>
 						</div>
 						{useMultiDayOverview && (
-							<div className="inline-flex items-center gap-0.5 rounded-[7px] bg-stone-100 p-0.5 text-xs dark:bg-stone-800">
+							<div className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] bg-stone-100 p-0.5 text-xs dark:bg-stone-800">
 								<button
 									type="button"
 									onClick={() => setDailyViewMode("overview")}
 									className={cn(
-										"cursor-pointer rounded-[5px] px-2.5 py-1 font-medium transition-colors",
+										"cursor-pointer whitespace-nowrap rounded-[5px] px-2 py-1 font-medium transition-colors sm:px-2.5",
 										dailyViewMode === "overview"
 											? "bg-white text-foreground shadow-xs dark:bg-stone-700"
 											: "text-muted-foreground hover:text-foreground",
 									)}
 								>
-									总览 + 单日时间轴
+									<span className="sm:hidden">总览</span>
+									<span className="hidden sm:inline">总览 + 单日时间轴</span>
 								</button>
 								<button
 									type="button"
 									onClick={() => setDailyViewMode("list")}
 									className={cn(
-										"cursor-pointer rounded-[5px] px-2.5 py-1 font-medium transition-colors",
+										"cursor-pointer whitespace-nowrap rounded-[5px] px-2 py-1 font-medium transition-colors sm:px-2.5",
 										dailyViewMode === "list"
 											? "bg-white text-foreground shadow-xs dark:bg-stone-700"
 											: "text-muted-foreground hover:text-foreground",
 									)}
 								>
-									紧凑列表
+									<span className="sm:hidden">列表</span>
+									<span className="hidden sm:inline">紧凑列表</span>
 								</button>
 							</div>
 						)}
@@ -805,7 +807,7 @@ export default function ServerDetailOnlineHistory({
 								{overviewSlots.length > 0 && (
 									<div className="space-y-1.5">
 										<div
-											className="flex h-7 items-stretch gap-[2px] sm:h-8 sm:gap-[3.5px]"
+											className="flex h-7 items-stretch gap-[1px] sm:h-8 sm:gap-[3.5px]"
 											data-testid="daily-overview-strip"
 										>
 											{overviewSlots.map((slot) => {
@@ -912,7 +914,13 @@ export default function ServerDetailOnlineHistory({
 												{overviewSlots[overviewSlots.length - 1]?.end.format(
 													requestDays <= 1 ? "MM-DD HH:mm" : "YYYY-MM-DD",
 												)}
-												{useMultiDayOverview ? "（点击细条定位单日明细）" : ""}
+												{useMultiDayOverview ? (
+													<span className="hidden sm:inline">
+														（点击细条定位单日明细）
+													</span>
+												) : (
+													""
+												)}
 											</span>
 										</div>
 									</div>

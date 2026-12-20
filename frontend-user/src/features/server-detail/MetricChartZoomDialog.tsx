@@ -31,6 +31,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import type { ChartPeriod } from "@/hooks/use-metric-history";
 import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 import { PeriodSelector } from "./PeriodSelector";
@@ -66,7 +67,7 @@ export function ChartExpandButton({
 			}}
 			title={`放大查看${label}曲线`}
 			aria-label={`放大查看${label}曲线`}
-			className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-stone-100 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary dark:hover:bg-stone-800"
+			className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-stone-100 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary sm:h-6 sm:w-6 dark:hover:bg-stone-800"
 		>
 			<Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
 		</button>
@@ -74,8 +75,7 @@ export function ChartExpandButton({
 }
 
 const MAX_RENDER_POINTS = 360;
-const PLOT_LEFT_PAD = 64;
-const PLOT_RIGHT_PAD = 18;
+const PLOT_RIGHT_PAD = 16;
 
 /**
  * 峰谷保留降采样（Min-Max Decimation）：
@@ -146,6 +146,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 	yDomain,
 	yTickFormatter,
 	isLoading,
+	isSmUp,
 }: {
 	data: T[];
 	chartConfig: ChartConfig;
@@ -154,6 +155,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 	yDomain?: readonly [number | "auto" | "dataMin", number | "auto" | "dataMax"];
 	yTickFormatter?: (value: number) => string;
 	isLoading: boolean;
+	isSmUp: boolean;
 }) {
 	const seriesByKey = useMemo(() => {
 		const map = new Map<string, MetricZoomSeriesDef>();
@@ -182,7 +184,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 			<YAxis
 				tickLine={false}
 				axisLine={false}
-				width={56}
+				width={isSmUp ? 56 : 42}
 				domain={yDomain as [number | "auto", number | "auto"]}
 				tickFormatter={yTickFormatter}
 			/>
@@ -245,7 +247,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 	return (
 		<ChartContainer
 			config={chartConfig}
-			className="aspect-auto h-[320px] w-full sm:h-[390px]"
+			className="aspect-auto h-[220px] w-full sm:h-[370px]"
 		>
 			{isLoading ? (
 				<ChartSkeleton />
@@ -253,7 +255,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 				<AreaChart
 					accessibilityLayer
 					data={data}
-					margin={{ top: 14, left: 8, right: 16, bottom: 4 }}
+					margin={{ top: 12, left: isSmUp ? 8 : 2, right: isSmUp ? 16 : 8, bottom: 4 }}
 				>
 					{chartBody}
 				</AreaChart>
@@ -261,7 +263,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 				<LineChart
 					accessibilityLayer
 					data={data}
-					margin={{ top: 14, left: 8, right: 16, bottom: 4 }}
+					margin={{ top: 12, left: isSmUp ? 8 : 2, right: isSmUp ? 16 : 8, bottom: 4 }}
 				>
 					{chartBody}
 				</LineChart>
@@ -276,6 +278,7 @@ const MemoZoomPlot = memo(function MemoZoomPlot<
 	yDomain?: readonly [number | "auto" | "dataMin", number | "auto" | "dataMax"];
 	yTickFormatter?: (value: number) => string;
 	isLoading: boolean;
+	isSmUp: boolean;
 }) => React.JSX.Element;
 
 /** 轻量级独立缩略时间轴滑块（纯 SVG 静态预览 + 60fps rAF 拖拽，完全不触碰 Recharts 内部重绘） */
@@ -451,19 +454,19 @@ function TimelineScrubber<T extends { timeStamp: string }>({
 					className="absolute inset-y-0 cursor-grab border-x border-stone-500/80 bg-foreground/[0.06] active:cursor-grabbing dark:border-stone-400/70 dark:bg-white/[0.08]"
 					style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
 				>
-					{/* 左侧缩放手柄 */}
+					{/* 左侧缩放手柄（移动端加宽触控热区） */}
 					<div
 						onPointerDown={(e) => startDrag(e, "left")}
-						className="absolute inset-y-0 -left-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+						className="absolute inset-y-0 -left-2.5 flex w-5 cursor-ew-resize items-center justify-center sm:-left-1.5 sm:w-3"
 					>
-						<span className="h-3.5 w-1 rounded-full bg-stone-500 dark:bg-stone-300" />
+						<span className="h-4 w-1 rounded-full bg-stone-500 sm:h-3.5 dark:bg-stone-300" />
 					</div>
-					{/* 右侧缩放手柄 */}
+					{/* 右侧缩放手柄（移动端加宽触控热区） */}
 					<div
 						onPointerDown={(e) => startDrag(e, "right")}
-						className="absolute inset-y-0 -right-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+						className="absolute inset-y-0 -right-2.5 flex w-5 cursor-ew-resize items-center justify-center sm:-right-1.5 sm:w-3"
 					>
-						<span className="h-3.5 w-1 rounded-full bg-stone-500 dark:bg-stone-300" />
+						<span className="h-4 w-1 rounded-full bg-stone-500 sm:h-3.5 dark:bg-stone-300" />
 					</div>
 				</div>
 			</div>
@@ -517,6 +520,8 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 	isLogin = true,
 	isTsdbEnabled = true,
 }: MetricChartZoomDialogProps<T>) {
+	const isSmUp = useMediaQuery("(min-width: 640px)");
+	const plotLeftPad = isSmUp ? 64 : 44;
 	const [zoomRange, setZoomRange] = useState<{
 		startIndex: number;
 		endIndex: number;
@@ -690,11 +695,11 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 					const rect = box.getBoundingClientRect();
 					const plotWidth = Math.max(
 						1,
-						rect.width - PLOT_LEFT_PAD - PLOT_RIGHT_PAD,
+						rect.width - plotLeftPad - PLOT_RIGHT_PAD,
 					);
 					anchor = Math.max(
 						0,
-						Math.min(1, (e.clientX - rect.left - PLOT_LEFT_PAD) / plotWidth),
+						Math.min(1, (e.clientX - rect.left - plotLeftPad) / plotWidth),
 					);
 				}
 
@@ -740,7 +745,56 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 				wheelPendingRef.current.deltaY = 0;
 			}
 		};
-	}, [open, applyAnchoredZoom, applyPan]);
+	}, [open, plotLeftPad, applyAnchoredZoom, applyPan]);
+
+	// 移动端双指捏合缩放曲线（阻止页面整体缩放，按双指中心时间点锚定）
+	const pinchDistRef = useRef<number | null>(null);
+	useEffect(() => {
+		const box = chartBoxRef.current;
+		if (!open || !box) return;
+
+		const getTouchDist = (t1: Touch, t2: Touch) =>
+			Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+		const onTouchStart = (e: TouchEvent) => {
+			if (e.touches.length === 2) {
+				pinchDistRef.current = getTouchDist(e.touches[0], e.touches[1]);
+			}
+		};
+		const onTouchMove = (e: TouchEvent) => {
+			if (e.touches.length !== 2 || pinchDistRef.current === null) return;
+			e.preventDefault();
+			const dist = getTouchDist(e.touches[0], e.touches[1]);
+			if (dist <= 0 || pinchDistRef.current <= 0) return;
+			const ratio = pinchDistRef.current / dist;
+			if (Math.abs(ratio - 1) < 0.04) return;
+			const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+			const rect = box.getBoundingClientRect();
+			const plotWidth = Math.max(1, rect.width - plotLeftPad - PLOT_RIGHT_PAD);
+			const anchor = Math.max(
+				0,
+				Math.min(1, (midX - rect.left - plotLeftPad) / plotWidth),
+			);
+			pinchDistRef.current = dist;
+			applyAnchoredZoom(Math.max(0.65, Math.min(1.5, ratio)), anchor);
+		};
+		const onTouchEnd = (e: TouchEvent) => {
+			if (e.touches.length < 2) {
+				pinchDistRef.current = null;
+			}
+		};
+
+		box.addEventListener("touchstart", onTouchStart, { passive: true });
+		box.addEventListener("touchmove", onTouchMove, { passive: false });
+		box.addEventListener("touchend", onTouchEnd, { passive: true });
+		box.addEventListener("touchcancel", onTouchEnd, { passive: true });
+		return () => {
+			box.removeEventListener("touchstart", onTouchStart);
+			box.removeEventListener("touchmove", onTouchMove);
+			box.removeEventListener("touchend", onTouchEnd);
+			box.removeEventListener("touchcancel", onTouchEnd);
+		};
+	}, [open, plotLeftPad, applyAnchoredZoom]);
 
 	// 零 React 重渲染的原生 DOM 选区覆盖层：拖拽选框稳定 120fps，松手再一次性缩放
 	const selectionBoxRef = useRef<HTMLDivElement | null>(null);
@@ -753,12 +807,19 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 	} | null>(null);
 
 	const handleChartPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-		if (e.button !== 0 || isLoading || data.length < 3 || !safeRange) return;
+		if (
+			e.pointerType === "touch" ||
+			e.button !== 0 ||
+			isLoading ||
+			data.length < 3 ||
+			!safeRange
+		)
+			return;
 		const box = chartBoxRef.current;
 		if (!box) return;
 		const rect = box.getBoundingClientRect();
-		const plotLeft = PLOT_LEFT_PAD;
-		const plotWidth = Math.max(1, rect.width - PLOT_LEFT_PAD - PLOT_RIGHT_PAD);
+		const plotLeft = plotLeftPad;
+		const plotWidth = Math.max(1, rect.width - plotLeftPad - PLOT_RIGHT_PAD);
 		const localX = Math.max(
 			plotLeft,
 			Math.min(plotLeft + plotWidth, e.clientX - rect.left),
@@ -846,29 +907,29 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
 				data-testid="metric-zoom-dialog"
-				className="w-[95vw] max-w-4xl gap-3.5 rounded-2xl border-stone-200 p-4 sm:p-6 dark:border-stone-800"
+				className="max-h-[92dvh] w-[calc(100vw-20px)] max-w-4xl gap-2.5 overflow-y-auto overscroll-contain rounded-2xl border-stone-200 p-3.5 sm:gap-3.5 sm:p-6 dark:border-stone-800"
 			>
-				<DialogHeader className="space-y-1 pr-6 text-left">
+				<DialogHeader className="space-y-0.5 pr-7 text-left sm:space-y-1">
 					<div className="flex flex-wrap items-baseline gap-2">
-						<DialogTitle className="text-base font-semibold sm:text-lg">
+						<DialogTitle className="text-sm font-semibold sm:text-lg">
 							{title}
 						</DialogTitle>
 						{subtitle && (
-							<span className="text-xs text-muted-foreground tabular-nums">
+							<span className="text-[11px] text-muted-foreground tabular-nums sm:text-xs">
 								{subtitle}
 							</span>
 						)}
 					</div>
-					<DialogDescription className="text-xs text-muted-foreground tabular-nums">
+					<DialogDescription className="truncate text-[11px] text-muted-foreground tabular-nums sm:text-xs">
 						{visibleTimeRangeText ||
 							"按住 Ctrl + 滚轮（或双指捏合 / 鼠标框选）即可流畅缩放局部曲线"}
 					</DialogDescription>
 				</DialogHeader>
 
-				{/* Controls: Period selector + Zoom buttons */}
-				<div className="flex flex-wrap items-center justify-between gap-2">
+				{/* Controls: Mobile 2 clean rows (Period row + compact zoom toolbar); Desktop single row */}
+				<div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
 					{period && onPeriodChange ? (
-						<div className="[&>div]:mb-0 [&>div]:mt-0">
+						<div className="max-w-full [&>div]:mb-0 [&>div]:mt-0">
 							<PeriodSelector
 								selectedPeriod={period}
 								onPeriodChange={onPeriodChange}
@@ -877,104 +938,131 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 							/>
 						</div>
 					) : (
-						<div />
+						<div className="hidden sm:block" />
 					)}
 
-					<div className="flex flex-wrap items-center gap-1.5">
-						{canAutoScaleY && (
-							<button
-								type="button"
-								aria-pressed={autoScaleY}
-								onClick={() => setAutoScaleY((v) => !v)}
-								className={cn(
-									"inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-									autoScaleY
-										? "border-stone-400 bg-stone-100 text-foreground dark:border-stone-600 dark:bg-stone-800"
-										: "border-stone-200 bg-card text-muted-foreground hover:text-foreground dark:border-stone-800",
-								)}
-							>
-								Y 轴自适应
-							</button>
-						)}
-						<button
-							type="button"
-							onClick={() => handleZoomStep("in")}
-							disabled={data.length < 4}
-							title="放大时间区间"
-							className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-200 bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-stone-800 dark:hover:bg-stone-900"
-						>
-							<ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
-							放大
-						</button>
-						<button
-							type="button"
-							onClick={() => handleZoomStep("out")}
-							disabled={!isZoomed}
-							title="缩小时间区间"
-							className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-200 bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-stone-800 dark:hover:bg-stone-900"
-						>
-							<ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
-							缩小
-						</button>
-						{isZoomed && (
-							<button
-								type="button"
-								data-testid="metric-zoom-reset"
-								onClick={() => setZoomRange(null)}
-								className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-300 bg-stone-100 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-stone-200/80 dark:border-stone-700 dark:bg-stone-800 dark:hover:bg-stone-700"
-							>
-								<RotateCcw className="h-3 w-3" aria-hidden="true" />
-								重置缩放
-							</button>
-						)}
+					<div className="flex w-full items-center justify-between gap-1.5 sm:w-auto sm:justify-end">
+						<div className="flex items-center gap-1.5">
+							{canAutoScaleY && (
+								<button
+									type="button"
+									aria-pressed={autoScaleY}
+									onClick={() => setAutoScaleY((v) => !v)}
+									className={cn(
+										"inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors sm:text-xs",
+										autoScaleY
+											? "border-stone-400 bg-stone-100 text-foreground dark:border-stone-600 dark:bg-stone-800"
+											: "border-stone-200 bg-card text-muted-foreground hover:text-foreground dark:border-stone-800",
+									)}
+								>
+									Y 轴自适应
+								</button>
+							)}
+						</div>
+
+						<div className="flex items-center gap-1.5">
+							{isZoomed && (
+								<button
+									type="button"
+									data-testid="metric-zoom-reset"
+									onClick={() => setZoomRange(null)}
+									className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-stone-300 bg-stone-100 px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-stone-200/80 sm:text-xs dark:border-stone-700 dark:bg-stone-800 dark:hover:bg-stone-700"
+								>
+									<RotateCcw className="h-3 w-3" aria-hidden="true" />
+									<span>重置</span>
+									<span className="hidden sm:inline">缩放</span>
+								</button>
+							)}
+							<div className="inline-flex items-center rounded-full border border-stone-200 bg-card p-0.5 dark:border-stone-800">
+								<button
+									type="button"
+									onClick={() => handleZoomStep("out")}
+									disabled={!isZoomed}
+									title="缩小时间区间"
+									aria-label="缩小时间区间"
+									className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground transition-colors hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-35 sm:px-2.5 dark:hover:bg-stone-800"
+								>
+									<ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+									<span className="hidden sm:inline">缩小</span>
+								</button>
+								<span
+									aria-hidden="true"
+									className="h-3.5 w-px bg-stone-200 dark:bg-stone-800"
+								/>
+								<button
+									type="button"
+									onClick={() => handleZoomStep("in")}
+									disabled={data.length < 4}
+									title="放大时间区间"
+									aria-label="放大时间区间"
+									className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium text-foreground transition-colors hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-35 sm:px-2.5 dark:hover:bg-stone-800"
+								>
+									<ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+									<span className="hidden sm:inline">放大</span>
+								</button>
+							</div>
+						</div>
 					</div>
 				</div>
 
-				{/* Current viewport summary strip */}
-				<div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-stone-200/80 bg-stone-50/60 px-3.5 py-2.5 text-xs tabular-nums dark:border-stone-800 dark:bg-stone-900/40">
+				{/* Current viewport summary strip: crisp 4-col grid on mobile, inline on desktop */}
+				<div className="flex flex-col gap-2 rounded-xl border border-stone-200/80 bg-stone-50/60 px-3 py-2 text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 sm:px-3.5 sm:py-2.5 dark:border-stone-800 dark:bg-stone-900/40">
 					{seriesStats.map((stat) => (
-						<div key={stat.dataKey} className="flex flex-wrap items-center gap-3">
-							<span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+						<div
+							key={stat.dataKey}
+							className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3"
+						>
+							<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground sm:text-xs">
 								<span
 									className="size-2 rounded-full"
 									style={{ backgroundColor: stat.color }}
 								/>
 								{stat.label}
 							</span>
-							<span className="text-muted-foreground">
-								当前{" "}
-								<strong className="font-semibold text-foreground">
-									{stat.latest != null ? stat.formatValue(stat.latest) : "—"}
-								</strong>
-							</span>
-							<span className="text-muted-foreground">
-								最低{" "}
-								<strong className="font-semibold text-foreground">
-									{stat.min != null ? stat.formatValue(stat.min) : "—"}
-								</strong>
-							</span>
-							<span className="text-muted-foreground">
-								平均{" "}
-								<strong className="font-semibold text-foreground">
-									{stat.avg != null ? stat.formatValue(stat.avg) : "—"}
-								</strong>
-							</span>
-							<span className="text-muted-foreground">
-								最高{" "}
-								<strong className="font-semibold text-foreground">
-									{stat.max != null ? stat.formatValue(stat.max) : "—"}
-								</strong>
-							</span>
+							<div className="grid grid-cols-4 gap-1.5 sm:contents">
+								<div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1">
+									<span className="text-[10px] text-muted-foreground sm:text-xs">
+										当前
+									</span>
+									<strong className="font-semibold text-foreground">
+										{stat.latest != null ? stat.formatValue(stat.latest) : "—"}
+									</strong>
+								</div>
+								<div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1">
+									<span className="text-[10px] text-muted-foreground sm:text-xs">
+										最低
+									</span>
+									<strong className="font-semibold text-foreground">
+										{stat.min != null ? stat.formatValue(stat.min) : "—"}
+									</strong>
+								</div>
+								<div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1">
+									<span className="text-[10px] text-muted-foreground sm:text-xs">
+										平均
+									</span>
+									<strong className="font-semibold text-foreground">
+										{stat.avg != null ? stat.formatValue(stat.avg) : "—"}
+									</strong>
+								</div>
+								<div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1">
+									<span className="text-[10px] text-muted-foreground sm:text-xs">
+										最高
+									</span>
+									<strong className="font-semibold text-foreground">
+										{stat.max != null ? stat.formatValue(stat.max) : "—"}
+									</strong>
+								</div>
+							</div>
 						</div>
 					))}
 				</div>
 
-				{/* Enlarged Zoomable Chart with Zero-Rerender Drag Overlay + Ctrl+Wheel */}
-				<div className="space-y-2.5 rounded-xl border border-stone-200/80 bg-card p-2 sm:p-3 dark:border-stone-800">
+				{/* Enlarged Zoomable Chart with Zero-Rerender Drag Overlay + Ctrl+Wheel + Touch Pinch */}
+				<div className="space-y-2 rounded-xl border border-stone-200/80 bg-card p-2 sm:space-y-2.5 sm:p-3 dark:border-stone-800">
 					<div
 						ref={chartBoxRef}
 						data-testid="metric-zoom-canvas"
-						className="relative select-none cursor-crosshair"
+						className="relative select-none sm:cursor-crosshair"
 						onPointerDown={handleChartPointerDown}
 						onPointerMove={handleChartPointerMove}
 						onPointerUp={finishChartDrag}
@@ -991,6 +1079,7 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 							yDomain={effectiveYDomain}
 							yTickFormatter={yTickFormatter}
 							isLoading={isLoading}
+							isSmUp={isSmUp}
 						/>
 						{/* 纯 DOM 选区遮罩，拖拽时完全不触发 React / Recharts 重绘 */}
 						<div
@@ -1012,8 +1101,19 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 					)}
 				</div>
 
-				<p className="text-[11px] text-muted-foreground">
-					操作：按住 <kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">Ctrl</kbd> + 滚轮（或双指捏合）以鼠标位置为中心缩放；左键拖拽可框选放大；放大后可拖动下方滑块或 <kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">Shift</kbd> + 滚轮平移；双击图表重置。
+				<p className="hidden text-[11px] text-muted-foreground sm:block">
+					操作：按住{" "}
+					<kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">
+						Ctrl
+					</kbd>{" "}
+					+ 滚轮（或双指捏合）以鼠标位置为中心缩放；左键拖拽可框选放大；放大后可拖动下方滑块或{" "}
+					<kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">
+						Shift
+					</kbd>{" "}
+					+ 滚轮平移；双击图表重置。
+				</p>
+				<p className="text-[11px] text-muted-foreground sm:hidden">
+					提示：拖动下方滑块可缩放或左右平移，曲线区域支持双指捏合缩放，双击重置。
 				</p>
 			</DialogContent>
 		</Dialog>

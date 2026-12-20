@@ -165,7 +165,7 @@ export const CardUptimeBar = memo(function CardUptimeBar({
 				"flex items-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
 				compact
 					? "w-[300px] shrink-0 gap-[1.5px]"
-					: "w-full gap-[2px] sm:gap-[3px]",
+					: "w-full gap-[1.5px] sm:gap-[3px]",
 			)}
 			onFocus={() => {
 				if (activeIdx === null) setActiveIdx(items.length - 1);
