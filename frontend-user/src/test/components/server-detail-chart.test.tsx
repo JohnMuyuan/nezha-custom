@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -530,16 +530,45 @@ describe("ServerDetailChart", () => {
 			expect(chartSeries(key)).toEqual([]);
 	});
 
-	it("opens the zoomable metric dialog when clicking a chart expand button", async () => {
+	it("opens the zoomable metric dialog, stays open across period changes, and intercepts Ctrl+wheel zoom", async () => {
 		seedWebSocketData();
+		const points = Array.from({ length: 40 }, (_, i) => ({
+			ts: 1700000000000 + i * 60000,
+			value: 10 + (i % 15),
+		}));
+		detailChartMocks.fetchServerMetrics.mockResolvedValue({
+			success: true,
+			data: { data_points: points },
+		});
+		const user = userEvent.setup();
 		renderWithQuery(<ServerDetailChart server_id="7" />);
 		const expandButtons = await screen.findAllByTestId("chart-expand-btn");
 		expect(expandButtons.length).toBeGreaterThanOrEqual(6);
 
-		await userEvent.setup().click(expandButtons[0]);
+		await user.click(expandButtons[0]);
 		const dialog = await screen.findByTestId("metric-zoom-dialog");
 		expect(dialog).toHaveTextContent("CPU");
-		expect(dialog).toHaveTextContent("放大");
-		expect(dialog).toHaveTextContent("Y 轴自适应");
+
+		// Switching period inside the zoom dialog must NOT close the dialog
+		await user.click(within(dialog).getByText("serverDetailChart.period1d"));
+		await waitFor(() =>
+			expect(screen.getByTestId("metric-zoom-dialog")).toHaveTextContent(
+				"40 个采样点",
+			),
+		);
+
+		// Ctrl + wheel must prevent default browser zoom and zoom into the chart
+		const canvas = screen.getByTestId("metric-zoom-canvas");
+		const wheelEvent = new WheelEvent("wheel", {
+			deltaY: -120,
+			ctrlKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		fireEvent(canvas, wheelEvent);
+		expect(wheelEvent.defaultPrevented).toBe(true);
+		await waitFor(() =>
+			expect(screen.getByTestId("metric-zoom-reset")).toBeInTheDocument(),
+		);
 	});
 });

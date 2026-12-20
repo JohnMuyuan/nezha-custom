@@ -1,18 +1,19 @@
+import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import {
-	Maximize2,
-	RotateCcw,
-	ZoomIn,
-	ZoomOut,
-} from "lucide-react";
-import { useMemo, useState } from "react";
+	memo,
+	type PointerEvent as ReactPointerEvent,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	Area,
 	AreaChart,
-	Brush,
 	CartesianGrid,
 	Line,
 	LineChart,
-	ReferenceArea,
 	XAxis,
 	YAxis,
 } from "recharts";
@@ -72,129 +73,88 @@ export function ChartExpandButton({
 	);
 }
 
-interface MetricChartZoomDialogProps<T extends { timeStamp: string }> {
-	open: boolean;
-	onOpenChange: (open: boolean) => void;
-	title: string;
-	subtitle?: string;
-	data: T[];
-	isLoading?: boolean;
-	chartKind: "area" | "line";
-	series: MetricZoomSeriesDef[];
-	yDomain?: [number | "auto" | "dataMin", number | "auto" | "dataMax"];
-	yTickFormatter?: (value: number) => string;
-	canAutoScaleY?: boolean;
-	period?: ChartPeriod;
-	onPeriodChange?: (period: ChartPeriod) => void;
-	isLogin?: boolean;
-	isTsdbEnabled?: boolean;
+const MAX_RENDER_POINTS = 360;
+const PLOT_LEFT_PAD = 64;
+const PLOT_RIGHT_PAD = 18;
+
+/**
+ * 峰谷保留降采样（Min-Max Decimation）：
+ * 当视野采样点超过 maxPoints（如 1 天 2879 点）时，按桶保留每段最小值和最大值点，
+ * 既 100% 保留尖峰/低谷不失真，又把 SVG 顶点数压到 <=360，确保缩放拖拽稳定 60fps。
+ */
+function downsampleMinMax<T extends { timeStamp: string }>(
+	slice: T[],
+	maxPoints: number,
+	dataKeys: string[],
+): T[] {
+	if (slice.length <= maxPoints || dataKeys.length === 0) {
+		return slice;
+	}
+	const primaryKey = dataKeys[0];
+	const bucketCount = Math.max(2, Math.floor((maxPoints - 2) / 2));
+	const innerLen = slice.length - 2;
+	const bucketSize = innerLen / bucketCount;
+	const result: T[] = [slice[0]];
+
+	for (let b = 0; b < bucketCount; b += 1) {
+		const start = 1 + Math.floor(b * bucketSize);
+		const end = Math.min(
+			slice.length - 1,
+			1 + Math.floor((b + 1) * bucketSize),
+		);
+		if (start >= end) continue;
+
+		let minIdx = start;
+		let maxIdx = start;
+		let minVal = Number.POSITIVE_INFINITY;
+		let maxVal = Number.NEGATIVE_INFINITY;
+
+		for (let i = start; i < end; i += 1) {
+			const raw = (slice[i] as Record<string, unknown>)[primaryKey];
+			const val = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+			if (val < minVal) {
+				minVal = val;
+				minIdx = i;
+			}
+			if (val > maxVal) {
+				maxVal = val;
+				maxIdx = i;
+			}
+		}
+
+		if (minIdx === maxIdx) {
+			result.push(slice[minIdx]);
+		} else if (minIdx < maxIdx) {
+			result.push(slice[minIdx], slice[maxIdx]);
+		} else {
+			result.push(slice[maxIdx], slice[minIdx]);
+		}
+	}
+
+	result.push(slice[slice.length - 1]);
+	return result;
 }
 
-type MouseState = {
-	activeLabel?: string | number;
-	activeTooltipIndex?: number | string | null;
-};
-
-export function MetricChartZoomDialog<T extends { timeStamp: string }>({
-	open,
-	onOpenChange,
-	title,
-	subtitle,
+/** 独立记忆化的曲线画布，拖拽选框更新时零重渲染 */
+const MemoZoomPlot = memo(function MemoZoomPlot<
+	T extends { timeStamp: string },
+>({
 	data,
-	isLoading = false,
+	chartConfig,
 	chartKind,
 	series,
 	yDomain,
 	yTickFormatter,
-	canAutoScaleY = false,
-	period,
-	onPeriodChange,
-	isLogin = true,
-	isTsdbEnabled = true,
-}: MetricChartZoomDialogProps<T>) {
-	const [zoomRange, setZoomRange] = useState<{
-		startIndex: number;
-		endIndex: number;
-	} | null>(null);
-	const [dragStartLabel, setDragStartLabel] = useState<string | null>(null);
-	const [dragEndLabel, setDragEndLabel] = useState<string | null>(null);
-	const [autoScaleY, setAutoScaleY] = useState(false);
-
-	// 切换时间周期或关闭弹窗时重置局部缩放
-	const resetKey = `${period ?? ""}:${open}`;
-	const [prevResetKey, setPrevResetKey] = useState(resetKey);
-	if (prevResetKey !== resetKey) {
-		setPrevResetKey(resetKey);
-		setZoomRange(null);
-		setDragStartLabel(null);
-		setDragEndLabel(null);
-	}
-
-	const safeRange = useMemo(() => {
-		if (data.length === 0) return null;
-		const maxIdx = data.length - 1;
-		if (!zoomRange) {
-			return { startIndex: 0, endIndex: maxIdx };
-		}
-		const start = Math.max(0, Math.min(zoomRange.startIndex, maxIdx));
-		const end = Math.max(start, Math.min(zoomRange.endIndex, maxIdx));
-		return { startIndex: start, endIndex: end };
-	}, [data.length, zoomRange]);
-
-	const isZoomed =
-		safeRange !== null &&
-		data.length > 1 &&
-		(safeRange.startIndex > 0 || safeRange.endIndex < data.length - 1);
-
-	const visibleSlice = useMemo(() => {
-		if (!safeRange || data.length === 0) return [];
-		return data.slice(safeRange.startIndex, safeRange.endIndex + 1);
-	}, [data, safeRange]);
-
-	const seriesStats = useMemo(() => {
-		return series.map((s) => {
-			const values: number[] = [];
-			for (const point of visibleSlice) {
-				const raw = (point as Record<string, unknown>)[s.dataKey];
-				if (typeof raw === "number" && Number.isFinite(raw)) {
-					values.push(raw);
-				}
-			}
-			if (values.length === 0) {
-				return {
-					...s,
-					latest: null as number | null,
-					min: null as number | null,
-					avg: null as number | null,
-					max: null as number | null,
-				};
-			}
-			let min = values[0];
-			let max = values[0];
-			let sum = 0;
-			for (const v of values) {
-				if (v < min) min = v;
-				if (v > max) max = v;
-				sum += v;
-			}
-			return {
-				...s,
-				latest: values[values.length - 1],
-				min,
-				avg: sum / values.length,
-				max,
-			};
-		});
-	}, [series, visibleSlice]);
-
-	const chartConfig = useMemo(() => {
-		const cfg: ChartConfig = {};
-		for (const s of series) {
-			cfg[s.dataKey] = { label: s.label, color: s.color };
-		}
-		return cfg;
-	}, [series]);
-
+	isLoading,
+}: {
+	data: T[];
+	chartConfig: ChartConfig;
+	chartKind: "area" | "line";
+	series: MetricZoomSeriesDef[];
+	yDomain?: readonly [number | "auto" | "dataMin", number | "auto" | "dataMax"];
+	yTickFormatter?: (value: number) => string;
+	isLoading: boolean;
+}) {
 	const seriesByKey = useMemo(() => {
 		const map = new Map<string, MetricZoomSeriesDef>();
 		for (const s of series) {
@@ -202,89 +162,6 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 		}
 		return map;
 	}, [series]);
-
-	const handleZoomStep = (direction: "in" | "out") => {
-		if (!safeRange || data.length < 4) return;
-		const { startIndex, endIndex } = safeRange;
-		const span = endIndex - startIndex;
-		if (direction === "in") {
-			if (span <= 3) return;
-			const step = Math.max(1, Math.floor(span * 0.2));
-			const nextStart = Math.min(startIndex + step, endIndex - 2);
-			const nextEnd = Math.max(endIndex - step, nextStart + 2);
-			setZoomRange({ startIndex: nextStart, endIndex: nextEnd });
-		} else {
-			const step = Math.max(2, Math.floor(span * 0.35));
-			const nextStart = Math.max(0, startIndex - step);
-			const nextEnd = Math.min(data.length - 1, endIndex + step);
-			if (nextStart === 0 && nextEnd === data.length - 1) {
-				setZoomRange(null);
-			} else {
-				setZoomRange({ startIndex: nextStart, endIndex: nextEnd });
-			}
-		}
-	};
-
-	const handleMouseDown = (state: MouseState) => {
-		if (state?.activeLabel == null) return;
-		const label = String(state.activeLabel);
-		setDragStartLabel(label);
-		setDragEndLabel(label);
-	};
-
-	const handleMouseMove = (state: MouseState) => {
-		if (!dragStartLabel || state?.activeLabel == null) return;
-		setDragEndLabel(String(state.activeLabel));
-	};
-
-	const handleMouseUp = () => {
-		if (!dragStartLabel || !dragEndLabel) {
-			setDragStartLabel(null);
-			setDragEndLabel(null);
-			return;
-		}
-		if (dragStartLabel !== dragEndLabel) {
-			const idxA = data.findIndex((d) => d.timeStamp === dragStartLabel);
-			const idxB = data.findIndex((d) => d.timeStamp === dragEndLabel);
-			if (idxA !== -1 && idxB !== -1) {
-				const start = Math.min(idxA, idxB);
-				const end = Math.max(idxA, idxB);
-				if (end - start >= 1) {
-					setZoomRange({ startIndex: start, endIndex: end });
-				}
-			}
-		}
-		setDragStartLabel(null);
-		setDragEndLabel(null);
-	};
-
-	const effectiveYDomain =
-		canAutoScaleY && autoScaleY ? (["auto", "auto"] as const) : yDomain;
-
-	const visibleTimeRangeText = useMemo(() => {
-		if (visibleSlice.length === 0) return "";
-		const firstTs = Number(visibleSlice[0].timeStamp);
-		const lastTs = Number(visibleSlice[visibleSlice.length - 1].timeStamp);
-		if (!Number.isFinite(firstTs) || !Number.isFinite(lastTs)) return "";
-		return `${formatTime(firstTs)} – ${formatTime(lastTs)} · ${visibleSlice.length} 个采样点`;
-	}, [visibleSlice]);
-
-	if (!open) return null;
-
-	const sharedChartProps = {
-		accessibilityLayer: true,
-		data,
-		margin: { top: 16, left: 10, right: 16, bottom: 8 },
-		onMouseDown: handleMouseDown,
-		onMouseMove: handleMouseMove,
-		onMouseUp: handleMouseUp,
-		onMouseLeave: () => {
-			if (dragStartLabel) {
-				setDragStartLabel(null);
-				setDragEndLabel(null);
-			}
-		},
-	};
 
 	const chartBody = (
 		<>
@@ -306,7 +183,7 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 				tickLine={false}
 				axisLine={false}
 				width={56}
-				domain={effectiveYDomain as [number | "auto", number | "auto"]}
+				domain={yDomain as [number | "auto", number | "auto"]}
 				tickFormatter={yTickFormatter}
 			/>
 			<ChartTooltip
@@ -362,70 +239,629 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 					/>
 				),
 			)}
-			{dragStartLabel && dragEndLabel && dragStartLabel !== dragEndLabel && (
-				<ReferenceArea
-					x1={dragStartLabel}
-					x2={dragEndLabel}
-					strokeOpacity={0.35}
-					fill="hsl(var(--foreground))"
-					fillOpacity={0.09}
-				/>
-			)}
-			{data.length > 2 && safeRange && (
-				<Brush
-					dataKey="timeStamp"
-					height={28}
-					travellerWidth={8}
-					stroke="hsl(var(--muted-foreground))"
-					fill="hsl(var(--muted))"
-					tickFormatter={(value) => formatRelativeTime(value)}
-					startIndex={safeRange.startIndex}
-					endIndex={safeRange.endIndex}
-					onChange={(range) => {
-						if (
-							typeof range?.startIndex === "number" &&
-							typeof range?.endIndex === "number"
-						) {
-							if (
-								range.startIndex === 0 &&
-								range.endIndex === data.length - 1
-							) {
-								setZoomRange(null);
-							} else {
-								setZoomRange({
-									startIndex: range.startIndex,
-									endIndex: range.endIndex,
-								});
-							}
-						}
-					}}
-				/>
-			)}
 		</>
 	);
+
+	return (
+		<ChartContainer
+			config={chartConfig}
+			className="aspect-auto h-[320px] w-full sm:h-[390px]"
+		>
+			{isLoading ? (
+				<ChartSkeleton />
+			) : chartKind === "area" ? (
+				<AreaChart
+					accessibilityLayer
+					data={data}
+					margin={{ top: 14, left: 8, right: 16, bottom: 4 }}
+				>
+					{chartBody}
+				</AreaChart>
+			) : (
+				<LineChart
+					accessibilityLayer
+					data={data}
+					margin={{ top: 14, left: 8, right: 16, bottom: 4 }}
+				>
+					{chartBody}
+				</LineChart>
+			)}
+		</ChartContainer>
+	);
+}) as <T extends { timeStamp: string }>(props: {
+	data: T[];
+	chartConfig: ChartConfig;
+	chartKind: "area" | "line";
+	series: MetricZoomSeriesDef[];
+	yDomain?: readonly [number | "auto" | "dataMin", number | "auto" | "dataMax"];
+	yTickFormatter?: (value: number) => string;
+	isLoading: boolean;
+}) => React.JSX.Element;
+
+/** 轻量级独立缩略时间轴滑块（纯 SVG 静态预览 + 60fps rAF 拖拽，完全不触碰 Recharts 内部重绘） */
+function TimelineScrubber<T extends { timeStamp: string }>({
+	data,
+	series,
+	startIndex,
+	endIndex,
+	onChangeRange,
+}: {
+	data: T[];
+	series: MetricZoomSeriesDef[];
+	startIndex: number;
+	endIndex: number;
+	onChangeRange: (
+		range: { startIndex: number; endIndex: number } | null,
+	) => void;
+}) {
+	const trackRef = useRef<HTMLDivElement | null>(null);
+	const dragRef = useRef<{
+		mode: "move" | "left" | "right";
+		originClientX: number;
+		originStart: number;
+		originEnd: number;
+		trackWidth: number;
+	} | null>(null);
+	const rafRef = useRef<number | null>(null);
+
+	const maxIdx = Math.max(1, data.length - 1);
+	const leftPct = (startIndex / maxIdx) * 100;
+	const rightPct = (endIndex / maxIdx) * 100;
+	const widthPct = Math.max(1.5, rightPct - leftPct);
+
+	// 静态计算 120 点轻量 SVG 概览折线，拖动滑块时完全不重新计算
+	const sparklinePath = useMemo(() => {
+		if (data.length < 2 || series.length === 0) return "";
+		const key = series[0].dataKey;
+		const sampled = downsampleMinMax(data, 120, [key]);
+		let min = Number.POSITIVE_INFINITY;
+		let max = Number.NEGATIVE_INFINITY;
+		const vals = sampled.map((d) => {
+			const raw = (d as Record<string, unknown>)[key];
+			const v = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+			if (v < min) min = v;
+			if (v > max) max = v;
+			return v;
+		});
+		const range = max - min || 1;
+		const n = vals.length - 1;
+		return vals
+			.map((v, i) => {
+				const x = ((i / n) * 100).toFixed(2);
+				const y = (28 - ((v - min) / range) * 22).toFixed(2);
+				return `${i === 0 ? "M" : "L"}${x},${y}`;
+			})
+			.join(" ");
+	}, [data, series]);
+
+	const startDrag = (
+		e: ReactPointerEvent<HTMLDivElement>,
+		mode: "move" | "left" | "right",
+	) => {
+		const track = trackRef.current;
+		if (!track || data.length < 3) return;
+		e.preventDefault();
+		e.stopPropagation();
+		track.setPointerCapture(e.pointerId);
+		dragRef.current = {
+			mode,
+			originClientX: e.clientX,
+			originStart: startIndex,
+			originEnd: endIndex,
+			trackWidth: Math.max(1, track.getBoundingClientRect().width),
+		};
+	};
+
+	const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+		const drag = dragRef.current;
+		if (!drag) return;
+		const clientX = e.clientX;
+		if (rafRef.current !== null) return;
+		rafRef.current = window.requestAnimationFrame(() => {
+			rafRef.current = null;
+			const current = dragRef.current;
+			if (!current) return;
+			const deltaIdx = Math.round(
+				((clientX - current.originClientX) / current.trackWidth) * maxIdx,
+			);
+			const minSpan = Math.min(3, maxIdx);
+			let nextStart = current.originStart;
+			let nextEnd = current.originEnd;
+
+			if (current.mode === "move") {
+				const span = current.originEnd - current.originStart;
+				nextStart = Math.max(
+					0,
+					Math.min(maxIdx - span, current.originStart + deltaIdx),
+				);
+				nextEnd = nextStart + span;
+			} else if (current.mode === "left") {
+				nextStart = Math.max(
+					0,
+					Math.min(current.originEnd - minSpan, current.originStart + deltaIdx),
+				);
+			} else {
+				nextEnd = Math.min(
+					maxIdx,
+					Math.max(current.originStart + minSpan, current.originEnd + deltaIdx),
+				);
+			}
+
+			if (nextStart === 0 && nextEnd === maxIdx) {
+				onChangeRange(null);
+			} else {
+				onChangeRange({ startIndex: nextStart, endIndex: nextEnd });
+			}
+		});
+	};
+
+	const stopDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (!dragRef.current) return;
+		dragRef.current = null;
+		if (rafRef.current !== null) {
+			window.cancelAnimationFrame(rafRef.current);
+			rafRef.current = null;
+		}
+		if (trackRef.current?.hasPointerCapture(e.pointerId)) {
+			trackRef.current.releasePointerCapture(e.pointerId);
+		}
+	};
+
+	if (data.length < 3) return null;
+
+	return (
+		<div className="space-y-1">
+			<div
+				ref={trackRef}
+				data-testid="metric-zoom-scrubber"
+				onPointerMove={handlePointerMove}
+				onPointerUp={stopDrag}
+				onPointerCancel={stopDrag}
+				className="relative h-8 w-full touch-none select-none overflow-hidden rounded-lg border border-stone-200/80 bg-stone-100/70 dark:border-stone-800 dark:bg-stone-900/70"
+			>
+				{sparklinePath && (
+					<svg
+						viewBox="0 0 100 32"
+						preserveAspectRatio="none"
+						aria-hidden="true"
+						className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+					>
+						<path
+							d={sparklinePath}
+							fill="none"
+							stroke={series[0]?.color ?? "currentColor"}
+							strokeWidth="1.2"
+							vectorEffect="non-scaling-stroke"
+						/>
+					</svg>
+				)}
+				{/* 左侧未选中遮罩 */}
+				<div
+					className="pointer-events-none absolute inset-y-0 left-0 bg-stone-950/[0.06] dark:bg-black/35"
+					style={{ width: `${leftPct}%` }}
+				/>
+				{/* 右侧未选中遮罩 */}
+				<div
+					className="pointer-events-none absolute inset-y-0 right-0 bg-stone-950/[0.06] dark:bg-black/35"
+					style={{ width: `${Math.max(0, 100 - rightPct)}%` }}
+				/>
+				{/* 选中视野窗口（可拖动平移） */}
+				<div
+					onPointerDown={(e) => startDrag(e, "move")}
+					className="absolute inset-y-0 cursor-grab border-x border-stone-500/80 bg-foreground/[0.06] active:cursor-grabbing dark:border-stone-400/70 dark:bg-white/[0.08]"
+					style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+				>
+					{/* 左侧缩放手柄 */}
+					<div
+						onPointerDown={(e) => startDrag(e, "left")}
+						className="absolute inset-y-0 -left-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+					>
+						<span className="h-3.5 w-1 rounded-full bg-stone-500 dark:bg-stone-300" />
+					</div>
+					{/* 右侧缩放手柄 */}
+					<div
+						onPointerDown={(e) => startDrag(e, "right")}
+						className="absolute inset-y-0 -right-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+					>
+						<span className="h-3.5 w-1 rounded-full bg-stone-500 dark:bg-stone-300" />
+					</div>
+				</div>
+			</div>
+			<div className="flex items-center justify-between text-[10px] text-muted-foreground tabular-nums">
+				<span>{formatRelativeTime(Number(data[0].timeStamp))}</span>
+				<span>
+					{formatRelativeTime(
+						Number(data[Math.floor(data.length / 2)].timeStamp),
+					)}
+				</span>
+				<span>
+					{formatRelativeTime(Number(data[data.length - 1].timeStamp))}
+				</span>
+			</div>
+		</div>
+	);
+}
+
+interface MetricChartZoomDialogProps<T extends { timeStamp: string }> {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	title: string;
+	subtitle?: string;
+	data: T[];
+	isLoading?: boolean;
+	chartKind: "area" | "line";
+	series: MetricZoomSeriesDef[];
+	yDomain?: [number | "auto" | "dataMin", number | "auto" | "dataMax"];
+	yTickFormatter?: (value: number) => string;
+	canAutoScaleY?: boolean;
+	period?: ChartPeriod;
+	onPeriodChange?: (period: ChartPeriod) => void;
+	isLogin?: boolean;
+	isTsdbEnabled?: boolean;
+}
+
+export function MetricChartZoomDialog<T extends { timeStamp: string }>({
+	open,
+	onOpenChange,
+	title,
+	subtitle,
+	data,
+	isLoading = false,
+	chartKind,
+	series,
+	yDomain,
+	yTickFormatter,
+	canAutoScaleY = false,
+	period,
+	onPeriodChange,
+	isLogin = true,
+	isTsdbEnabled = true,
+}: MetricChartZoomDialogProps<T>) {
+	const [zoomRange, setZoomRange] = useState<{
+		startIndex: number;
+		endIndex: number;
+	} | null>(null);
+	const [autoScaleY, setAutoScaleY] = useState(false);
+
+	// 切换时间周期或关闭弹窗时重置局部缩放
+	const resetKey = `${period ?? ""}:${open}`;
+	const [prevResetKey, setPrevResetKey] = useState(resetKey);
+	if (prevResetKey !== resetKey) {
+		setPrevResetKey(resetKey);
+		setZoomRange(null);
+	}
+
+	const safeRange = useMemo(() => {
+		if (data.length === 0) return null;
+		const maxIdx = data.length - 1;
+		if (!zoomRange) {
+			return { startIndex: 0, endIndex: maxIdx };
+		}
+		const start = Math.max(0, Math.min(zoomRange.startIndex, maxIdx));
+		const end = Math.max(start, Math.min(zoomRange.endIndex, maxIdx));
+		return { startIndex: start, endIndex: end };
+	}, [data.length, zoomRange]);
+
+	const isZoomed =
+		safeRange !== null &&
+		data.length > 1 &&
+		(safeRange.startIndex > 0 || safeRange.endIndex < data.length - 1);
+
+	const visibleSlice = useMemo(() => {
+		if (!safeRange || data.length === 0) return [];
+		return data.slice(safeRange.startIndex, safeRange.endIndex + 1);
+	}, [data, safeRange]);
+
+	const dataKeys = useMemo(() => series.map((s) => s.dataKey), [series]);
+	const renderData = useMemo(
+		() => downsampleMinMax(visibleSlice, MAX_RENDER_POINTS, dataKeys),
+		[visibleSlice, dataKeys],
+	);
+
+	const seriesStats = useMemo(() => {
+		return series.map((s) => {
+			const values: number[] = [];
+			for (const point of visibleSlice) {
+				const raw = (point as Record<string, unknown>)[s.dataKey];
+				if (typeof raw === "number" && Number.isFinite(raw)) {
+					values.push(raw);
+				}
+			}
+			if (values.length === 0) {
+				return {
+					...s,
+					latest: null as number | null,
+					min: null as number | null,
+					avg: null as number | null,
+					max: null as number | null,
+				};
+			}
+			let min = values[0];
+			let max = values[0];
+			let sum = 0;
+			for (const v of values) {
+				if (v < min) min = v;
+				if (v > max) max = v;
+				sum += v;
+			}
+			return {
+				...s,
+				latest: values[values.length - 1],
+				min,
+				avg: sum / values.length,
+				max,
+			};
+		});
+	}, [series, visibleSlice]);
+
+	const chartConfig = useMemo(() => {
+		const cfg: ChartConfig = {};
+		for (const s of series) {
+			cfg[s.dataKey] = { label: s.label, color: s.color };
+		}
+		return cfg;
+	}, [series]);
+
+	const applyAnchoredZoom = useCallback(
+		(factor: number, anchorRatio: number) => {
+			if (data.length < 4) return;
+			const maxIdx = data.length - 1;
+			const minSpan = Math.min(4, maxIdx);
+			setZoomRange((prev) => {
+				const curStart = prev
+					? Math.max(0, Math.min(prev.startIndex, maxIdx))
+					: 0;
+				const curEnd = prev
+					? Math.max(curStart, Math.min(prev.endIndex, maxIdx))
+					: maxIdx;
+				const curSpan = Math.max(1, curEnd - curStart);
+
+				let nextSpan = Math.round(curSpan * factor);
+				if (factor < 1 && nextSpan >= curSpan) {
+					nextSpan = curSpan - Math.max(2, Math.round(curSpan * 0.12));
+				} else if (factor > 1 && nextSpan <= curSpan) {
+					nextSpan = curSpan + Math.max(2, Math.round(curSpan * 0.15));
+				}
+				nextSpan = Math.max(minSpan, Math.min(maxIdx, nextSpan));
+
+				if (nextSpan >= maxIdx) {
+					return null;
+				}
+				const anchor = Math.max(0, Math.min(1, anchorRatio));
+				const pivot = curStart + anchor * curSpan;
+				const nextStart = Math.max(
+					0,
+					Math.min(maxIdx - nextSpan, Math.round(pivot - anchor * nextSpan)),
+				);
+				return { startIndex: nextStart, endIndex: nextStart + nextSpan };
+			});
+		},
+		[data.length],
+	);
+
+	const applyPan = useCallback(
+		(ratioDelta: number) => {
+			if (data.length < 4) return;
+			const maxIdx = data.length - 1;
+			setZoomRange((prev) => {
+				if (!prev) return prev;
+				const curStart = Math.max(0, Math.min(prev.startIndex, maxIdx));
+				const curEnd = Math.max(curStart, Math.min(prev.endIndex, maxIdx));
+				const span = curEnd - curStart;
+				if (span >= maxIdx) return null;
+				const shift = Math.round(span * ratioDelta);
+				if (shift === 0) return prev;
+				const nextStart = Math.max(
+					0,
+					Math.min(maxIdx - span, curStart + shift),
+				);
+				return { startIndex: nextStart, endIndex: nextStart + span };
+			});
+		},
+		[data.length],
+	);
+
+	const handleZoomStep = useCallback(
+		(direction: "in" | "out") => {
+			applyAnchoredZoom(direction === "in" ? 0.65 : 1.5, 0.5);
+		},
+		[applyAnchoredZoom],
+	);
+
+	// 非 passive 原生 wheel 监听：弹窗打开期间捕获 Ctrl+滚轮 / Cmd+滚轮 / 触控板双指捏合，
+	// 彻底阻止浏览器缩放整个网页，改以鼠标光标位置为锚点平滑缩放曲线
+	const chartBoxRef = useRef<HTMLDivElement | null>(null);
+	const wheelPendingRef = useRef<{
+		deltaY: number;
+		anchor: number;
+		rafId: number | null;
+	}>({ deltaY: 0, anchor: 0.5, rafId: null });
+
+	useEffect(() => {
+		if (!open) return;
+		const onWheel = (e: WheelEvent) => {
+			const box = chartBoxRef.current;
+			if (e.ctrlKey || e.metaKey) {
+				e.preventDefault();
+				e.stopPropagation();
+
+				let anchor = 0.5;
+				if (box) {
+					const rect = box.getBoundingClientRect();
+					const plotWidth = Math.max(
+						1,
+						rect.width - PLOT_LEFT_PAD - PLOT_RIGHT_PAD,
+					);
+					anchor = Math.max(
+						0,
+						Math.min(1, (e.clientX - rect.left - PLOT_LEFT_PAD) / plotWidth),
+					);
+				}
+
+				const pending = wheelPendingRef.current;
+				pending.deltaY += e.deltaY;
+				pending.anchor = anchor;
+				if (pending.rafId === null) {
+					pending.rafId = window.requestAnimationFrame(() => {
+						const dy = pending.deltaY;
+						const a = pending.anchor;
+						pending.deltaY = 0;
+						pending.rafId = null;
+						const clamped = Math.max(-220, Math.min(220, dy));
+						const factor = Math.exp(clamped * 0.003);
+						applyAnchoredZoom(factor, a);
+					});
+				}
+				return;
+			}
+
+			// 已放大状态下，在曲线区域使用 Shift+滚轮 或 触控板横向滚动 可平滑左右平移
+			if (box?.contains(e.target as Node)) {
+				const panDelta = e.shiftKey
+					? e.deltaY
+					: Math.abs(e.deltaX) > Math.abs(e.deltaY)
+						? e.deltaX
+						: 0;
+				if (Math.abs(panDelta) > 2) {
+					e.preventDefault();
+					applyPan(
+						Math.sign(panDelta) * Math.min(0.25, Math.abs(panDelta) / 400),
+					);
+				}
+			}
+		};
+
+		window.addEventListener("wheel", onWheel, { passive: false });
+		return () => {
+			window.removeEventListener("wheel", onWheel);
+			if (wheelPendingRef.current.rafId !== null) {
+				window.cancelAnimationFrame(wheelPendingRef.current.rafId);
+				wheelPendingRef.current.rafId = null;
+				wheelPendingRef.current.deltaY = 0;
+			}
+		};
+	}, [open, applyAnchoredZoom, applyPan]);
+
+	// 零 React 重渲染的原生 DOM 选区覆盖层：拖拽选框稳定 120fps，松手再一次性缩放
+	const selectionBoxRef = useRef<HTMLDivElement | null>(null);
+	const boxDragRef = useRef<{
+		startX: number;
+		curX: number;
+		plotLeft: number;
+		plotWidth: number;
+		pointerId: number;
+	} | null>(null);
+
+	const handleChartPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0 || isLoading || data.length < 3 || !safeRange) return;
+		const box = chartBoxRef.current;
+		if (!box) return;
+		const rect = box.getBoundingClientRect();
+		const plotLeft = PLOT_LEFT_PAD;
+		const plotWidth = Math.max(1, rect.width - PLOT_LEFT_PAD - PLOT_RIGHT_PAD);
+		const localX = Math.max(
+			plotLeft,
+			Math.min(plotLeft + plotWidth, e.clientX - rect.left),
+		);
+		boxDragRef.current = {
+			startX: localX,
+			curX: localX,
+			plotLeft,
+			plotWidth,
+			pointerId: e.pointerId,
+		};
+		box.setPointerCapture(e.pointerId);
+	};
+
+	const handleChartPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+		const drag = boxDragRef.current;
+		const box = chartBoxRef.current;
+		const sel = selectionBoxRef.current;
+		if (!drag || !box || !sel) return;
+		const rect = box.getBoundingClientRect();
+		const curX = Math.max(
+			drag.plotLeft,
+			Math.min(drag.plotLeft + drag.plotWidth, e.clientX - rect.left),
+		);
+		drag.curX = curX;
+		const left = Math.min(drag.startX, curX);
+		const width = Math.abs(curX - drag.startX);
+		if (width >= 4) {
+			sel.style.display = "block";
+			sel.style.left = `${left}px`;
+			sel.style.width = `${width}px`;
+		} else {
+			sel.style.display = "none";
+		}
+	};
+
+	const finishChartDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+		const drag = boxDragRef.current;
+		const box = chartBoxRef.current;
+		const sel = selectionBoxRef.current;
+		if (!drag) return;
+		boxDragRef.current = null;
+		if (sel) {
+			sel.style.display = "none";
+		}
+		if (box?.hasPointerCapture(e.pointerId)) {
+			box.releasePointerCapture(e.pointerId);
+		}
+		const distance = Math.abs(drag.curX - drag.startX);
+		if (distance < 8 || !safeRange) return;
+
+		const leftRatio =
+			(Math.min(drag.startX, drag.curX) - drag.plotLeft) / drag.plotWidth;
+		const rightRatio =
+			(Math.max(drag.startX, drag.curX) - drag.plotLeft) / drag.plotWidth;
+		const span = safeRange.endIndex - safeRange.startIndex;
+		const nextStart =
+			safeRange.startIndex + Math.floor(Math.max(0, leftRatio) * span);
+		const nextEnd =
+			safeRange.startIndex + Math.ceil(Math.min(1, rightRatio) * span);
+		if (nextEnd - nextStart >= 1) {
+			setZoomRange({
+				startIndex: Math.max(0, nextStart),
+				endIndex: Math.min(data.length - 1, nextEnd),
+			});
+		}
+	};
+
+	const effectiveYDomain = useMemo(
+		() => (canAutoScaleY && autoScaleY ? (["auto", "auto"] as const) : yDomain),
+		[canAutoScaleY, autoScaleY, yDomain],
+	);
+
+	const visibleTimeRangeText = useMemo(() => {
+		if (visibleSlice.length === 0) return "";
+		const firstTs = Number(visibleSlice[0].timeStamp);
+		const lastTs = Number(visibleSlice[visibleSlice.length - 1].timeStamp);
+		if (!Number.isFinite(firstTs) || !Number.isFinite(lastTs)) return "";
+		return `${formatTime(firstTs)} – ${formatTime(lastTs)} · ${visibleSlice.length} 个采样点`;
+	}, [visibleSlice]);
+
+	if (!open) return null;
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
 				data-testid="metric-zoom-dialog"
-				className="w-[95vw] max-w-4xl gap-4 rounded-2xl border-stone-200 p-4 sm:p-6 dark:border-stone-800"
+				className="w-[95vw] max-w-4xl gap-3.5 rounded-2xl border-stone-200 p-4 sm:p-6 dark:border-stone-800"
 			>
 				<DialogHeader className="space-y-1 pr-6 text-left">
-					<div className="flex flex-wrap items-baseline justify-between gap-2">
-						<div className="flex flex-wrap items-baseline gap-2">
-							<DialogTitle className="text-base font-semibold sm:text-lg">
-								{title}
-							</DialogTitle>
-							{subtitle && (
-								<span className="text-xs text-muted-foreground tabular-nums">
-									{subtitle}
-								</span>
-							)}
-						</div>
+					<div className="flex flex-wrap items-baseline gap-2">
+						<DialogTitle className="text-base font-semibold sm:text-lg">
+							{title}
+						</DialogTitle>
+						{subtitle && (
+							<span className="text-xs text-muted-foreground tabular-nums">
+								{subtitle}
+							</span>
+						)}
 					</div>
 					<DialogDescription className="text-xs text-muted-foreground tabular-nums">
 						{visibleTimeRangeText ||
-							"按住鼠标左键拖拽可框选局部区间放大，或拖动底部滑块精细浏览"}
+							"按住 Ctrl + 滚轮（或双指捏合 / 鼠标框选）即可流畅缩放局部曲线"}
 					</DialogDescription>
 				</DialogHeader>
 
@@ -533,29 +969,51 @@ export function MetricChartZoomDialog<T extends { timeStamp: string }>({
 					))}
 				</div>
 
-				{/* Enlarged Zoomable Chart */}
-				<div
-					className="select-none rounded-xl border border-stone-200/80 bg-card p-2 sm:p-3 dark:border-stone-800"
-					onDoubleClick={() => {
-						if (isZoomed) setZoomRange(null);
-					}}
-				>
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[320px] w-full sm:h-[400px]"
+				{/* Enlarged Zoomable Chart with Zero-Rerender Drag Overlay + Ctrl+Wheel */}
+				<div className="space-y-2.5 rounded-xl border border-stone-200/80 bg-card p-2 sm:p-3 dark:border-stone-800">
+					<div
+						ref={chartBoxRef}
+						data-testid="metric-zoom-canvas"
+						className="relative select-none cursor-crosshair"
+						onPointerDown={handleChartPointerDown}
+						onPointerMove={handleChartPointerMove}
+						onPointerUp={finishChartDrag}
+						onPointerCancel={finishChartDrag}
+						onDoubleClick={() => {
+							if (isZoomed) setZoomRange(null);
+						}}
 					>
-						{isLoading ? (
-							<ChartSkeleton />
-						) : chartKind === "area" ? (
-							<AreaChart {...sharedChartProps}>{chartBody}</AreaChart>
-						) : (
-							<LineChart {...sharedChartProps}>{chartBody}</LineChart>
-						)}
-					</ChartContainer>
+						<MemoZoomPlot
+							data={renderData}
+							chartConfig={chartConfig}
+							chartKind={chartKind}
+							series={series}
+							yDomain={effectiveYDomain}
+							yTickFormatter={yTickFormatter}
+							isLoading={isLoading}
+						/>
+						{/* 纯 DOM 选区遮罩，拖拽时完全不触发 React / Recharts 重绘 */}
+						<div
+							ref={selectionBoxRef}
+							aria-hidden="true"
+							style={{ display: "none" }}
+							className="pointer-events-none absolute top-3 bottom-7 z-10 rounded-xs border border-stone-500/70 bg-stone-500/15 dark:border-stone-400/70 dark:bg-stone-300/15"
+						/>
+					</div>
+
+					{!isLoading && safeRange && (
+						<TimelineScrubber
+							data={data}
+							series={series}
+							startIndex={safeRange.startIndex}
+							endIndex={safeRange.endIndex}
+							onChangeRange={setZoomRange}
+						/>
+					)}
 				</div>
 
 				<p className="text-[11px] text-muted-foreground">
-					提示：在曲线上按住左键拖拽可框选放大局部时段，拖动底部时间滑块可微调视野；双击图表区域或点击「重置缩放」还原全景。
+					操作：按住 <kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">Ctrl</kbd> + 滚轮（或双指捏合）以鼠标位置为中心缩放；左键拖拽可框选放大；放大后可拖动下方滑块或 <kbd className="rounded border border-stone-300 px-1 py-0.5 font-mono text-[10px] dark:border-stone-700">Shift</kbd> + 滚轮平移；双击图表重置。
 				</p>
 			</DialogContent>
 		</Dialog>

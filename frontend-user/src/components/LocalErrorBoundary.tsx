@@ -55,9 +55,27 @@ function ErrorFallback({
 
 class SectionBoundary extends Component<
 	Props,
-	{ hasError: boolean; reloadRequired: boolean }
+	{ hasError: boolean; reloadRequired: boolean; prevResetKey?: string }
 > {
-	state = { hasError: false, reloadRequired: false };
+	state = {
+		hasError: false,
+		reloadRequired: false,
+		prevResetKey: this.props.resetKey,
+	};
+
+	static getDerivedStateFromProps(
+		props: Props,
+		state: { hasError: boolean; reloadRequired: boolean; prevResetKey?: string },
+	) {
+		if (props.resetKey !== state.prevResetKey) {
+			return {
+				hasError: false,
+				reloadRequired: false,
+				prevResetKey: props.resetKey,
+			};
+		}
+		return null;
+	}
 
 	static getDerivedStateFromError(error: unknown) {
 		return {
@@ -91,5 +109,5 @@ class SectionBoundary extends Component<
 
 /** Retry locally unless a lazy asset failure requires a fresh document. */
 export default function LocalErrorBoundary({ resetKey, ...props }: Props) {
-	return <SectionBoundary key={resetKey} {...props} />;
+	return <SectionBoundary resetKey={resetKey} {...props} />;
 }
