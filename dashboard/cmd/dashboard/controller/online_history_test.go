@@ -117,6 +117,7 @@ func TestGetServerOnlineHistoryDefaultsToConfiguredWindow(t *testing.T) {
 	require.Len(t, resp.Periods, 4)
 	require.Len(t, resp.DailySummary, 30)
 	require.NotNil(t, resp.TrackedOnlineRate)
+	require.NotNil(t, resp.DataStart)
 	require.Greater(t, resp.TrackedSeconds, uint64(0))
 	require.Greater(t, resp.TrackedDays, 0)
 	require.True(t, resp.CurrentlyOnline)
@@ -184,30 +185,35 @@ func TestGetServerOnlineHistoryUnknownServer(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestGetServerOnlineHistoryGuestAllowedUpTo30Days(t *testing.T) {
+func TestGetServerOnlineHistoryGuestAllowedUpTo90Days(t *testing.T) {
 	visible, _ := setupOnlineHistoryControllerTest(t)
 	now := time.Now()
 	seedOnlineSessions(t, visible.ID, now)
 
-	// 游客可以查看最多 30 天在线历史（受后台保留天数上限约束）
+	// 游客可以查看最多 90 天在线历史（受后台保留天数上限约束）
 	resp, err := getServerOnlineHistory(onlineHistoryCtx(t, "1", ""))
 	require.NoError(t, err)
 	require.Equal(t, 30, resp.Days)
 	require.Equal(t, 30, resp.MaxDays)
 	require.Len(t, resp.Periods, 4)
 
-	// 游客显式请求 7 天 / 30 天均可用；超过 30 天会被收敛到 30 天
-	singleton.Conf.OnlineStatsDays = 90
-	resp, err = getServerOnlineHistory(onlineHistoryCtx(t, "1", "days=60"))
+	// 后台设为 180 天时，游客显式请求 90 天可用；超过 90 天会被收敛到 90 天
+	singleton.Conf.OnlineStatsDays = 180
+	resp, err = getServerOnlineHistory(onlineHistoryCtx(t, "1", "days=90"))
 	require.NoError(t, err)
-	require.Equal(t, 30, resp.Days)
-	require.Equal(t, 30, resp.MaxDays)
-
-	// 登录用户可查看超过 30 天的已配置窗口
-	resp, err = getServerOnlineHistory(onlineHistoryCtxAsMember(t, "1", "days=60"))
-	require.NoError(t, err)
-	require.Equal(t, 60, resp.Days)
+	require.Equal(t, 90, resp.Days)
 	require.Equal(t, 90, resp.MaxDays)
+
+	resp, err = getServerOnlineHistory(onlineHistoryCtx(t, "1", "days=120"))
+	require.NoError(t, err)
+	require.Equal(t, 90, resp.Days)
+	require.Equal(t, 90, resp.MaxDays)
+
+	// 登录用户可查看超过 90 天的已配置窗口
+	resp, err = getServerOnlineHistory(onlineHistoryCtxAsMember(t, "1", "days=120"))
+	require.NoError(t, err)
+	require.Equal(t, 120, resp.Days)
+	require.Equal(t, 180, resp.MaxDays)
 }
 
 func TestGetServerOnlineSummaryBatchAndHiddenIsolation(t *testing.T) {
@@ -226,17 +232,21 @@ func TestGetServerOnlineSummaryBatchAndHiddenIsolation(t *testing.T) {
 	resp, err := getServerOnlineSummary(guestCtx)
 	require.NoError(t, err)
 	require.Equal(t, 30, resp.Days)
+	require.Equal(t, model.DefaultOnlineSummarySlots, resp.Slots)
 	require.Contains(t, resp.Servers, visible.ID)
 	require.NotContains(t, resp.Servers, hidden.ID)
 
 	summary := resp.Servers[visible.ID]
 	require.Len(t, summary.Daily, 30)
+	require.Len(t, summary.Slots, model.DefaultOnlineSummarySlots)
 	require.NotNil(t, summary.OnlineRate)
 	require.Greater(t, *summary.OnlineRate, 0.0)
 	require.LessOrEqual(t, *summary.OnlineRate, 100.0)
-	// 最早记录在 20 天前，因此前 ~9 天应保持 tracked_seconds == 0（未开始统计），避免误标为红色离线
+	// 最早记录在 20 天前，因此前 ~9 天与首槽应保持 tracked_seconds == 0（未开始统计），避免误标为红色离线
 	require.Equal(t, uint64(0), summary.Daily[0].TrackedSeconds)
 	require.Greater(t, summary.Daily[29].TrackedSeconds, uint64(0))
+	require.Equal(t, uint64(0), summary.Slots[0].TrackedSeconds)
+	require.Greater(t, summary.Slots[len(summary.Slots)-1].TrackedSeconds, uint64(0))
 }
 
 func TestGetServerOnlineHistoryPermission(t *testing.T) {

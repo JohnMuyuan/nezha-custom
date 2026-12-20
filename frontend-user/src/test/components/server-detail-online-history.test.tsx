@@ -285,15 +285,20 @@ describe("ServerDetailOnlineHistory", () => {
 		renderWithQuery(<ServerDetailOnlineHistory server_id="7" />);
 
 		expect(await screen.findByText("98.6%")).toBeInTheDocument();
-		expect(screen.getAllByTestId("daily-overview-bar")).toHaveLength(6);
-		// Only 1 selected-day 24h card is rendered instead of 6 repeated cards
+		const bars = screen.getAllByTestId("daily-overview-bar");
+		expect(bars).toHaveLength(60);
+		// Only 1 selected-day 24h card is rendered instead of repeated cards
 		expect(screen.getAllByTestId("daily-online-day")).toHaveLength(1);
 		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
 			"2026-10-14",
 		);
 
-		// Clicking an earlier bar drills down to that day
-		await user.click(screen.getAllByTestId("daily-overview-bar")[3]);
+		// Clicking a fine-grained slot on 2026-10-12 drills down to that day
+		const oct12Bar = bars.find(
+			(el) => el.getAttribute("data-date") === "2026-10-12",
+		);
+		expect(oct12Bar).toBeDefined();
+		await user.click(oct12Bar as HTMLElement);
 		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
 			"2026-10-12",
 		);
@@ -691,7 +696,9 @@ describe("ServerDetailOnlineHistory", () => {
 		await screen.findByTestId("daily-overview-strip");
 
 		const bars = screen.getAllByTestId("daily-overview-bar");
-		expect(bars[0]).toHaveAttribute("aria-label", "2026-11-20 暂无统计记录");
+		expect(bars).toHaveLength(60);
+		expect(bars[0]).toHaveAttribute("data-status", "untracked");
+		expect(bars[0].getAttribute("aria-label")).toContain("暂无统计记录");
 		await user.click(bars[0]);
 		expect(screen.getByTestId("daily-online-day")).toHaveTextContent(
 			"暂无统计记录",

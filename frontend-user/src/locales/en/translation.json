@@ -197,6 +197,7 @@
 		"days1": "1d",
 		"days7": "7d",
 		"days30": "30d",
+		"days90": "90d",
 		"onlineRate": "Online rate",
 		"totalOnline": "Total online",
 		"totalOffline": "Total offline",

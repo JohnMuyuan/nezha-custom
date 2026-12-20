@@ -80,6 +80,11 @@ export default function ServerDetailChart({
 	// Newer agents also report memory per card, index-aligned with the above.
 	const gpuDetails = server.state.gpus || [];
 	const chartResetKey = `${server_id}:${selectedPeriod}`;
+	const zoomControls = {
+		onPeriodChange: setSelectedPeriod,
+		isLogin,
+		isTsdbEnabled,
+	};
 
 	return (
 		<section className="flex flex-col">
@@ -96,6 +101,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 				{gpuStats.length >= 1 && gpuList.length === gpuStats.length
@@ -113,6 +119,7 @@ export default function ServerDetailChart({
 									gpuMemory={gpuDetails[index]}
 									series={series}
 									period={selectedPeriod}
+									{...zoomControls}
 								/>
 							</LocalErrorBoundary>
 						))
@@ -144,6 +151,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 				<LocalErrorBoundary
@@ -155,6 +163,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 				<LocalErrorBoundary
@@ -166,6 +175,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 				<LocalErrorBoundary
@@ -177,6 +187,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 				<LocalErrorBoundary title="TCP / UDP" resetKey={chartResetKey}>
@@ -185,6 +196,7 @@ export default function ServerDetailChart({
 						data={server}
 						series={series}
 						period={selectedPeriod}
+						{...zoomControls}
 					/>
 				</LocalErrorBoundary>
 			</section>

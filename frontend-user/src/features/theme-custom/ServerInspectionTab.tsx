@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	CheckCircle2,
-	ClipboardList,
 	Globe,
 	Loader2,
 	Mail,
@@ -16,14 +15,12 @@ import {
 import { useState } from "react";
 import { toast } from "sonner";
 import { useLoginUser } from "@/hooks/use-login-user";
-import { useWebSocketContext } from "@/hooks/use-websocket-context";
 import { cn } from "@/lib/utils";
 import {
 	fetchServerInspection,
 	type MediaCheckItem,
 	triggerServerInspection,
 } from "./inspection-api";
-import { ServerShowcaseModal } from "./ServerShowcaseModal";
 import { useThemeConfig } from "./theme-config";
 
 function getStatusBadge(item: MediaCheckItem): {
@@ -103,14 +100,11 @@ export default function ServerInspectionTab({
 }: {
 	server_id: number;
 }) {
-	const { media_unlock, showcase_card } = useThemeConfig();
+	const { media_unlock } = useThemeConfig();
 	const queryClient = useQueryClient();
-	const { lastData } = useWebSocketContext();
-	const server = lastData?.servers?.find((s) => s.id === server_id);
 
 	const [stackTab, setStackTab] = useState<"v4" | "v6">("v4");
 	const [triggering, setTriggering] = useState(false);
-	const [showcaseOpen, setShowcaseOpen] = useState(false);
 
 	const { data: loginUser, isAuthenticated } = useLoginUser();
 	const isAdmin = isAuthenticated && loginUser?.data?.role === 0;
@@ -185,16 +179,6 @@ export default function ServerInspectionTab({
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">
-					{showcase_card.enabled && server && (
-						<button
-							type="button"
-							onClick={() => setShowcaseOpen(true)}
-							className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/50 px-3 py-1.5 text-xs font-semibold hover:bg-muted"
-						>
-							<ClipboardList className="h-3.5 w-3.5 text-primary" />
-							生成测评卡片
-						</button>
-					)}
 					{isAdmin && (
 						<button
 							type="button"
@@ -570,15 +554,6 @@ export default function ServerInspectionTab({
 						)}
 					</div>
 				</>
-			)}
-
-			{showcaseOpen && server && (
-				<ServerShowcaseModal
-					open={showcaseOpen}
-					onClose={() => setShowcaseOpen(false)}
-					server={server}
-					inspection={inspection}
-				/>
 			)}
 		</div>
 	);

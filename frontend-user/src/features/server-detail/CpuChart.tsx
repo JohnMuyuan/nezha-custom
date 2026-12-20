@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import ChartSkeleton from "@/components/loading/ChartSkeleton";
 import AnimatedCircularProgressBar from "@/components/ui/animated-circular-progress-bar";
@@ -17,18 +17,27 @@ import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 import type { NezhaServer } from "@/types/nezha-api";
 import type { cpuChartData } from "./chart-types";
 import { HistoricalError } from "./HistoricalError";
+import {
+	ChartExpandButton,
+	type MetricChartZoomControls,
+	MetricChartZoomDialog,
+} from "./MetricChartZoomDialog";
 import type { RealtimeSeries } from "./realtime-series";
 export function CpuChart({
 	now,
 	data,
 	series,
 	period,
+	onPeriodChange,
+	isLogin,
+	isTsdbEnabled,
 }: {
 	now: number;
 	data: NezhaServer;
 	series: RealtimeSeries;
 	period: ChartPeriod;
-}) {
+} & MetricChartZoomControls) {
+	const [zoomOpen, setZoomOpen] = useState(false);
 	const { cpu } = selectServerMetrics(now, data);
 
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
@@ -76,13 +85,21 @@ export function CpuChart({
 								value={cpu}
 								primaryColor="hsl(var(--chart-1))"
 							/>
+							<ChartExpandButton
+								label="CPU"
+								onClick={() => setZoomOpen(true)}
+							/>
 						</section>
 					</div>
 					<HistoricalError status={status} />
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[130px] w-full"
+					<div
+						className="cursor-zoom-in"
+						onDoubleClick={() => setZoomOpen(true)}
 					>
+						<ChartContainer
+							config={chartConfig}
+							className="aspect-auto h-[130px] w-full"
+						>
 						{isLoading ? (
 							<ChartSkeleton />
 						) : (
@@ -147,8 +164,34 @@ export function CpuChart({
 							</AreaChart>
 						)}
 					</ChartContainer>
+					</div>
 				</section>
 			</CardContent>
+			<MetricChartZoomDialog
+				open={zoomOpen}
+				onOpenChange={setZoomOpen}
+				title="CPU"
+				subtitle={`当前 ${cpu.toFixed(2)}%`}
+				data={displayData}
+				isLoading={isLoading}
+				chartKind="area"
+				series={[
+					{
+						dataKey: "cpu",
+						label: "CPU",
+						color: "hsl(var(--chart-1))",
+						type: "step",
+						formatValue: (v) => `${v.toFixed(1)}%`,
+					},
+				]}
+				yDomain={[0, 100]}
+				yTickFormatter={(v) => `${v}%`}
+				canAutoScaleY
+				period={period}
+				onPeriodChange={onPeriodChange}
+				isLogin={isLogin}
+				isTsdbEnabled={isTsdbEnabled}
+			/>
 		</Card>
 	);
 }

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import ChartSkeleton from "@/components/loading/ChartSkeleton";
 import AnimatedCircularProgressBar from "@/components/ui/animated-circular-progress-bar";
@@ -17,6 +17,11 @@ import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 
 import type { gpuChartData } from "./chart-types";
 import { HistoricalError } from "./HistoricalError";
+import {
+	ChartExpandButton,
+	type MetricChartZoomControls,
+	MetricChartZoomDialog,
+} from "./MetricChartZoomDialog";
 import type { RealtimeSeries } from "./realtime-series";
 export function GpuChart({
 	id,
@@ -26,6 +31,9 @@ export function GpuChart({
 	gpuMemory,
 	series,
 	period,
+	onPeriodChange,
+	isLogin,
+	isTsdbEnabled,
 }: {
 	id: number;
 	index: number;
@@ -34,7 +42,8 @@ export function GpuChart({
 	gpuMemory?: { memory_used?: number; memory_total?: number };
 	series: RealtimeSeries;
 	period: ChartPeriod;
-}) {
+} & MetricChartZoomControls) {
+	const [zoomOpen, setZoomOpen] = useState(false);
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
 
 	const transformGpuData = useMemo(
@@ -92,13 +101,21 @@ export function GpuChart({
 								value={gpuStat}
 								primaryColor="hsl(var(--chart-3))"
 							/>
+							<ChartExpandButton
+								label={gpuName ? `GPU ${gpuName}` : "GPU"}
+								onClick={() => setZoomOpen(true)}
+							/>
 						</section>
 					</div>
 					<HistoricalError status={status} />
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[130px] w-full"
+					<div
+						className="cursor-zoom-in"
+						onDoubleClick={() => setZoomOpen(true)}
 					>
+						<ChartContainer
+							config={chartConfig}
+							className="aspect-auto h-[130px] w-full"
+						>
 						{isLoading ? (
 							<ChartSkeleton />
 						) : (
@@ -163,8 +180,34 @@ export function GpuChart({
 							</AreaChart>
 						)}
 					</ChartContainer>
+					</div>
 				</section>
 			</CardContent>
+			<MetricChartZoomDialog
+				open={zoomOpen}
+				onOpenChange={setZoomOpen}
+				title={gpuName ? `GPU: ${gpuName}` : "GPU"}
+				subtitle={`当前 ${gpuStat.toFixed(2)}%`}
+				data={displayData}
+				isLoading={isLoading}
+				chartKind="area"
+				series={[
+					{
+						dataKey: "gpu",
+						label: "GPU",
+						color: "hsl(var(--chart-3))",
+						type: "step",
+						formatValue: (v) => `${v.toFixed(1)}%`,
+					},
+				]}
+				yDomain={[0, 100]}
+				yTickFormatter={(v) => `${v}%`}
+				canAutoScaleY
+				period={period}
+				onPeriodChange={onPeriodChange}
+				isLogin={isLogin}
+				isTsdbEnabled={isTsdbEnabled}
+			/>
 		</Card>
 	);
 }

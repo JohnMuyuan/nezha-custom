@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import ChartSkeleton from "@/components/loading/ChartSkeleton";
@@ -17,19 +17,28 @@ import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 import type { NezhaServer } from "@/types/nezha-api";
 import type { processChartData } from "./chart-types";
 import { HistoricalError } from "./HistoricalError";
+import {
+	ChartExpandButton,
+	type MetricChartZoomControls,
+	MetricChartZoomDialog,
+} from "./MetricChartZoomDialog";
 import type { RealtimeSeries } from "./realtime-series";
 export function ProcessChart({
 	now,
 	data,
 	series,
 	period,
+	onPeriodChange,
+	isLogin,
+	isTsdbEnabled,
 }: {
 	now: number;
 	data: NezhaServer;
 	series: RealtimeSeries;
 	period: ChartPeriod;
-}) {
+} & MetricChartZoomControls) {
 	const { t } = useTranslation();
+	const [zoomOpen, setZoomOpen] = useState(false);
 
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
 
@@ -77,13 +86,21 @@ export function ProcessChart({
 						</p>
 						<section className="flex items-center gap-2">
 							<p className="text-xs text-end w-10 font-medium">{process}</p>
+							<ChartExpandButton
+								label={t("serverDetailChart.process")}
+								onClick={() => setZoomOpen(true)}
+							/>
 						</section>
 					</div>
 					<HistoricalError status={status} />
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[130px] w-full"
+					<div
+						className="cursor-zoom-in"
+						onDoubleClick={() => setZoomOpen(true)}
 					>
+						<ChartContainer
+							config={chartConfig}
+							className="aspect-auto h-[130px] w-full"
+						>
 						{isLoading ? (
 							<ChartSkeleton />
 						) : (
@@ -148,8 +165,32 @@ export function ProcessChart({
 							</AreaChart>
 						)}
 					</ChartContainer>
+					</div>
 				</section>
 			</CardContent>
+			<MetricChartZoomDialog
+				open={zoomOpen}
+				onOpenChange={setZoomOpen}
+				title={t("serverDetailChart.process")}
+				subtitle={`当前 ${process}`}
+				data={displayData}
+				isLoading={isLoading}
+				chartKind="area"
+				series={[
+					{
+						dataKey: "process",
+						label: t("serverDetailChart.process"),
+						color: "hsl(var(--chart-2))",
+						type: "step",
+						formatValue: (v) => `${Math.round(v)}`,
+					},
+				]}
+				yTickFormatter={(v) => `${Math.round(v)}`}
+				period={period}
+				onPeriodChange={onPeriodChange}
+				isLogin={isLogin}
+				isTsdbEnabled={isTsdbEnabled}
+			/>
 		</Card>
 	);
 }

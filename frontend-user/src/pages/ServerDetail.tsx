@@ -1,5 +1,4 @@
-import { ClipboardList } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useParams } from "react-router-dom";
 import OnlineHistorySkeleton from "@/components/loading/OnlineHistorySkeleton";
@@ -31,17 +30,10 @@ const loadServerInspectionTab = () =>
 		default: module.default,
 	}));
 
-const LazyServerShowcaseModal = lazy(() =>
-	import("@/features/theme-custom/ServerShowcaseModal").then((module) => ({
-		default: module.ServerShowcaseModal,
-	})),
-);
-
 export default function ServerDetail() {
 	const { t } = useTranslation();
-	const { media_unlock, showcase_card } = useThemeConfig();
+	const { media_unlock } = useThemeConfig();
 	const { lastData } = useWebSocketContext();
-	const [showcaseOpen, setShowcaseOpen] = useState(false);
 
 	useEffect(() => {
 		window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -86,17 +78,6 @@ export default function ServerDetail() {
 						currentTab={currentTab}
 						setCurrentTab={setCurrentTab}
 					/>
-					{showcase_card.enabled && activeServer && (
-						<button
-							type="button"
-							onClick={() => setShowcaseOpen(true)}
-							className="inline-flex h-8 items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 text-xs font-semibold text-stone-700 shadow-xs transition-colors hover:bg-stone-50 dark:border-stone-800 dark:bg-stone-800 dark:text-stone-200 dark:hover:bg-stone-700"
-							title="一键生成节点测评 / 分享卡片"
-						>
-							<ClipboardList className="h-3.5 w-3.5 text-blue-500" />
-							<span className="hidden sm:inline">测评卡片</span>
-						</button>
-					)}
 				</div>
 				<Separator className="flex-1" />
 			</section>
@@ -137,16 +118,6 @@ export default function ServerDetail() {
 					resetKey={server_id}
 					title={t("error.chartFailed")}
 				/>
-			)}
-
-			{showcaseOpen && activeServer && (
-				<Suspense fallback={null}>
-					<LazyServerShowcaseModal
-						open={showcaseOpen}
-						onClose={() => setShowcaseOpen(false)}
-						server={activeServer}
-					/>
-				</Suspense>
 			)}
 		</div>
 	);

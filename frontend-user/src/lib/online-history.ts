@@ -1,7 +1,11 @@
 import dayjs from "dayjs";
 import timezone from "dayjs/plugin/timezone";
 import utc from "dayjs/plugin/utc";
-import type { DailyOnlineStat, OnlinePeriod } from "@/types/nezha-api";
+import type {
+	DailyOnlineStat,
+	DailyOnlineSummaryDay,
+	OnlinePeriod,
+} from "@/types/nezha-api";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -398,4 +402,155 @@ export function buildOfflineGroups(
 		}
 	}
 	return groups;
+}
+
+export const FIXED_UPTIME_SLOTS = 60;
+
+export type OnlineTimeSlot = {
+	index: number;
+	start: dayjs.Dayjs;
+	end: dayjs.Dayjs;
+	/** 槽位中点所在的面板自然日，用于点击后联动下方单日 24h 时间轴 */
+	date: string;
+	online_seconds: number;
+	tracked_seconds: number;
+	rate: number | null;
+};
+
+/** 格式化单格时间步长，例如 "24 分钟/格"、"2h 48m/格"、"12 小时/格"、"36 小时/格" */
+export function formatSlotStepLabel(
+	windowSeconds: number,
+	slotCount: number,
+): string {
+	if (windowSeconds <= 0 || slotCount <= 0) return "";
+	const sec = Math.max(1, Math.round(windowSeconds / slotCount));
+	const totalMins = Math.round(sec / 60);
+	if (totalMins < 60) {
+		return `${totalMins} 分钟/格`;
+	}
+	const hours = Math.floor(totalMins / 60);
+	const mins = totalMins % 60;
+	if (mins === 0) {
+		return `${hours} 小时/格`;
+	}
+	return `${hours}h ${mins}m/格`;
+}
+
+/** 格式化单格起止时间段，用于悬停提示 */
+export function formatSlotRangeLabel(
+	start: dayjs.Dayjs,
+	end: dayjs.Dayjs,
+): string {
+	const sameDay = start.format("YYYY-MM-DD") === end.format("YYYY-MM-DD");
+	if (sameDay) {
+		return `${start.format("YYYY-MM-DD")} ${start.format("HH:mm")} – ${end.format("HH:mm")}`;
+	}
+	return `${start.format("MM-DD HH:mm")} – ${end.format("MM-DD HH:mm")}`;
+}
+
+/**
+ * 将在线历史窗口 [windowStart, windowEnd] 等分为固定 slotCount（默认 60）个连续时间槽，
+ * 直接基于精确到秒的 periods 计算每一格的在线时长、有效统计时长与在线率。
+ */
+export function buildOnlineTimeSlots(
+	periods: OnlinePeriod[],
+	windowStart: string,
+	windowEnd: string,
+	slotCount = FIXED_UPTIME_SLOTS,
+	options?: {
+		tz?: string;
+		dataStart?: string;
+		dailySummary?: DailyOnlineSummaryDay[];
+	},
+): OnlineTimeSlot[] {
+	const tz = options?.tz;
+	const startTime = panelDay(windowStart, tz);
+	const endTime = panelDay(windowEnd, tz);
+	const totalMs = endTime.valueOf() - startTime.valueOf();
+	if (!startTime.isValid() || !endTime.isValid() || totalMs <= 0) {
+		return [];
+	}
+
+	const count = Math.max(1, Math.floor(slotCount));
+	const prepared = preparePeriods(periods, tz, windowStart, windowEnd);
+	const dataStartMs = options?.dataStart
+		? panelDay(options.dataStart, tz).valueOf()
+		: null;
+
+	const summaryMap = new Map<string, DailyOnlineSummaryDay>();
+	const summaryList = options?.dailySummary ?? [];
+	for (const item of summaryList) {
+		summaryMap.set(item.date, item);
+	}
+	const earliestSummaryDate = summaryList[0]?.date ?? null;
+	const earliestSummaryTracked = summaryList[0]?.tracked_seconds ?? null;
+
+	const slots: OnlineTimeSlot[] = [];
+	for (let i = 0; i < count; i += 1) {
+		const sMs = startTime.valueOf() + Math.floor((totalMs * i) / count);
+		const eMs =
+			i === count - 1
+				? endTime.valueOf()
+				: startTime.valueOf() + Math.floor((totalMs * (i + 1)) / count);
+		const sDay = tz ? dayjs(sMs).tz(tz) : dayjs(sMs);
+		const eDay = tz ? dayjs(eMs).tz(tz) : dayjs(eMs);
+		const midMs = Math.floor((sMs + eMs) / 2);
+		const midDate = (tz ? dayjs(midMs).tz(tz) : dayjs(midMs)).format(
+			"YYYY-MM-DD",
+		);
+
+		let onlineMs = 0;
+		for (const seg of prepared) {
+			const segStartMs = seg.start.valueOf();
+			const segEndMs = seg.end.valueOf();
+			if (segEndMs <= sMs) continue;
+			if (segStartMs >= eMs) break;
+			const ovStart = Math.max(segStartMs, sMs);
+			const ovEnd = Math.min(segEndMs, eMs);
+			if (ovEnd > ovStart) {
+				onlineMs += ovEnd - ovStart;
+			}
+		}
+
+		let trackedMs = eMs - sMs;
+		if (dataStartMs !== null && Number.isFinite(dataStartMs)) {
+			if (eMs <= dataStartMs) {
+				trackedMs = 0;
+			} else if (sMs < dataStartMs) {
+				trackedMs = eMs - dataStartMs;
+			}
+			if (onlineMs > trackedMs) {
+				trackedMs = onlineMs;
+			}
+		} else if (summaryMap.size > 0 && onlineMs === 0) {
+			const daySummary = summaryMap.get(midDate);
+			if (daySummary) {
+				if (daySummary.tracked_seconds <= 0) trackedMs = 0;
+			} else if (
+				earliestSummaryDate &&
+				midDate < earliestSummaryDate &&
+				earliestSummaryTracked === 0
+			) {
+				trackedMs = 0;
+			}
+		}
+
+		const onlineSec = Math.round(onlineMs / 1000);
+		const trackedSec = Math.max(onlineSec, Math.round(trackedMs / 1000));
+		const rate =
+			trackedSec > 0
+				? Math.min(100, Math.max(0, (onlineSec / trackedSec) * 100))
+				: null;
+
+		slots.push({
+			index: i,
+			start: sDay,
+			end: eDay,
+			date: midDate,
+			online_seconds: onlineSec,
+			tracked_seconds: trackedSec,
+			rate,
+		});
+	}
+	return slots;
 }

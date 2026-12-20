@@ -252,7 +252,7 @@ export const DEFAULT_THEME_CONFIG: ThemeConfig = {
 		check_hour: 9,
 	},
 	showcase_card: {
-		enabled: true,
+		enabled: false,
 	},
 	filter_bar: {
 		enabled: true,

@@ -7,6 +7,7 @@ import { createTestQueryClient } from "@/test/utils";
 import type {
 	DailyOnlineSummaryDay,
 	OnlineSummaryResponse,
+	OnlineSummarySlot,
 } from "@/types/nezha-api";
 
 const apiMocks = vi.hoisted(() => ({
@@ -52,14 +53,32 @@ function buildSampleSummary(): OnlineSummaryResponse {
 		}
 	}
 
+	const slots: OnlineSummarySlot[] = [];
+	const baseMs = Date.parse("2026-11-20T00:00:00Z");
+	const stepMs = 12 * 3600 * 1000;
+	for (let i = 0; i < 60; i += 1) {
+		const start = new Date(baseMs + i * stepMs).toISOString();
+		const end = new Date(baseMs + (i + 1) * stepMs).toISOString();
+		if (i < 20) {
+			slots.push({ start, end, online_seconds: 0, tracked_seconds: 0 });
+		} else if (i === 40) {
+			slots.push({ start, end, online_seconds: 41500, tracked_seconds: 43200 });
+		} else if (i === 50) {
+			slots.push({ start, end, online_seconds: 20000, tracked_seconds: 43200 });
+		} else {
+			slots.push({ start, end, online_seconds: 43200, tracked_seconds: 43200 });
+		}
+	}
+
 	return {
 		success: true,
 		data: {
 			days: 30,
-			max_days: 30,
+			max_days: 90,
+			slots: 60,
 			timezone: "Asia/Shanghai",
 			window_start: "2026-11-20T00:00:00Z",
-			window_end: "2026-12-19T00:00:00Z",
+			window_end: "2026-12-20T00:00:00Z",
 			servers: {
 				"7": {
 					server_id: 7,
@@ -69,6 +88,7 @@ function buildSampleSummary(): OnlineSummaryResponse {
 					tracked_days: 20,
 					currently_online: true,
 					daily,
+					slots,
 				},
 			},
 		},
@@ -81,7 +101,7 @@ describe("CardUptimeBar", () => {
 		apiMocks.fetchServerOnlineSummary.mockResolvedValue(buildSampleSummary());
 	});
 
-	it("renders 30 daily status pills, overall rate badge, and hover/keyboard tooltip", async () => {
+	it("renders 60 fixed-count status slots, overall rate, and hover/keyboard tooltip", async () => {
 		const client = createTestQueryClient();
 		render(<CardUptimeBar serverId={7} />, {
 			wrapper: ({ children }: { children: ReactNode }) => (
@@ -95,26 +115,25 @@ describe("CardUptimeBar", () => {
 		expect(screen.getByText(/已统计 20 天/)).toBeInTheDocument();
 
 		const pills = screen.getAllByTestId("card-uptime-pill");
-		expect(pills).toHaveLength(30);
+		expect(pills).toHaveLength(60);
 		expect(pills[0]).toHaveAttribute("data-status", "untracked");
-		expect(pills[15]).toHaveAttribute("data-status", "healthy");
-		expect(pills[20]).toHaveAttribute("data-status", "warn");
-		expect(pills[25]).toHaveAttribute("data-status", "down");
+		expect(pills[30]).toHaveAttribute("data-status", "healthy");
+		expect(pills[40]).toHaveAttribute("data-status", "warn");
+		expect(pills[50]).toHaveAttribute("data-status", "down");
 
-		// Hover untracked day
+		// Hover untracked slot
 		fireEvent.mouseEnter(pills[0]);
 		expect(screen.getByRole("tooltip")).toHaveTextContent("暂无统计记录");
 
-		// Hover degraded day
-		fireEvent.mouseEnter(pills[20]);
+		// Hover degraded slot
+		fireEvent.mouseEnter(pills[40]);
 		const tooltip = screen.getByRole("tooltip");
-		expect(tooltip).toHaveTextContent("2026-12-21");
 		expect(tooltip).toHaveTextContent("96.1%");
 
 		// Keyboard navigation and Escape dismiss
 		const slider = screen.getByRole("slider");
 		fireEvent.keyDown(slider, { key: "ArrowRight" });
-		expect(screen.getByRole("tooltip")).toHaveTextContent("2026-12-22");
+		expect(screen.getByRole("tooltip")).toHaveTextContent("100%");
 		fireEvent.keyDown(slider, { key: "Escape" });
 		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 	});

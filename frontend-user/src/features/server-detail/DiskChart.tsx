@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import ChartSkeleton from "@/components/loading/ChartSkeleton";
@@ -19,19 +19,28 @@ import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 import type { NezhaServer } from "@/types/nezha-api";
 import type { diskChartData } from "./chart-types";
 import { HistoricalError } from "./HistoricalError";
+import {
+	ChartExpandButton,
+	type MetricChartZoomControls,
+	MetricChartZoomDialog,
+} from "./MetricChartZoomDialog";
 import type { RealtimeSeries } from "./realtime-series";
 export function DiskChart({
 	now,
 	data,
 	series,
 	period,
+	onPeriodChange,
+	isLogin,
+	isTsdbEnabled,
 }: {
 	now: number;
 	data: NezhaServer;
 	series: RealtimeSeries;
 	period: ChartPeriod;
-}) {
+} & MetricChartZoomControls) {
 	const { t } = useTranslation();
+	const [zoomOpen, setZoomOpen] = useState(false);
 
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
 
@@ -79,30 +88,40 @@ export function DiskChart({
 				<section className="flex flex-col gap-1">
 					<div className="flex items-center justify-between">
 						<p className="text-md font-medium">{t("serverDetailChart.disk")}</p>
-						<section className="flex flex-col items-end gap-0.5">
-							<section className="flex items-center gap-2">
-								<p className="text-xs text-end w-10 font-medium">
-									{disk.toFixed(0)}%
-								</p>
-								<AnimatedCircularProgressBar
-									className="size-3 text-[0px]"
-									max={100}
-									min={0}
-									value={disk}
-									primaryColor="hsl(var(--chart-5))"
-								/>
+						<section className="flex items-start gap-1.5">
+							<section className="flex flex-col items-end gap-0.5">
+								<section className="flex items-center gap-2">
+									<p className="text-xs text-end w-10 font-medium">
+										{disk.toFixed(0)}%
+									</p>
+									<AnimatedCircularProgressBar
+										className="size-3 text-[0px]"
+										max={100}
+										min={0}
+										value={disk}
+										primaryColor="hsl(var(--chart-5))"
+									/>
+								</section>
+								<div className="flex text-[11px] font-medium items-center gap-2">
+									{formatBytes(data.state.disk_used)} /{" "}
+									{formatBytes(data.host.disk_total)}
+								</div>
 							</section>
-							<div className="flex text-[11px] font-medium items-center gap-2">
-								{formatBytes(data.state.disk_used)} /{" "}
-								{formatBytes(data.host.disk_total)}
-							</div>
+							<ChartExpandButton
+								label={t("serverDetailChart.disk")}
+								onClick={() => setZoomOpen(true)}
+							/>
 						</section>
 					</div>
 					<HistoricalError status={status} />
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[130px] w-full"
+					<div
+						className="cursor-zoom-in"
+						onDoubleClick={() => setZoomOpen(true)}
 					>
+						<ChartContainer
+							config={chartConfig}
+							className="aspect-auto h-[130px] w-full"
+						>
 						{isLoading ? (
 							<ChartSkeleton />
 						) : (
@@ -169,8 +188,34 @@ export function DiskChart({
 							</AreaChart>
 						)}
 					</ChartContainer>
+					</div>
 				</section>
 			</CardContent>
+			<MetricChartZoomDialog
+				open={zoomOpen}
+				onOpenChange={setZoomOpen}
+				title={t("serverDetailChart.disk")}
+				subtitle={`${formatBytes(data.state.disk_used)} / ${formatBytes(data.host.disk_total)}`}
+				data={displayData}
+				isLoading={isLoading}
+				chartKind="area"
+				series={[
+					{
+						dataKey: "disk",
+						label: t("serverDetailChart.disk"),
+						color: "hsl(var(--chart-5))",
+						type: "step",
+						formatValue: (v) => `${v.toFixed(1)}%`,
+					},
+				]}
+				yDomain={[0, 100]}
+				yTickFormatter={(v) => `${v}%`}
+				canAutoScaleY
+				period={period}
+				onPeriodChange={onPeriodChange}
+				isLogin={isLogin}
+				isTsdbEnabled={isTsdbEnabled}
+			/>
 		</Card>
 	);
 }

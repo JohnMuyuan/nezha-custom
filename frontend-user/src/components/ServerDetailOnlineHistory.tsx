@@ -17,8 +17,12 @@ import { fetchServerOnlineHistory } from "@/lib/nezha-api";
 import {
 	buildDailyOnlineRows,
 	buildOfflineGroups,
+	buildOnlineTimeSlots,
+	FIXED_UPTIME_SLOTS,
 	formatDuration,
 	formatPeriodMoment,
+	formatSlotRangeLabel,
+	formatSlotStepLabel,
 	groupOnlineRows,
 	panelDay,
 	panelNow,
@@ -26,7 +30,7 @@ import {
 import { useRuntimeConfig } from "@/lib/runtime-config";
 import { cn } from "@/lib/utils";
 
-const DAY_OPTIONS = [1, 7, 30];
+const DAY_OPTIONS = [1, 7, 30, 90];
 // Online periods 默认展开最近 3 天，每次「展开更多」追加 10 天
 const PERIODS_INITIAL_DAYS = 3;
 const PERIODS_EXPAND_STEP = 10;
@@ -254,6 +258,7 @@ export default function ServerDetailOnlineHistory({
 		"overview",
 	);
 	const [selectedDate, setSelectedDate] = useState<string | null>(null);
+	const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
 	const [onlyIssueDays, setOnlyIssueDays] = useState(false);
 	const [visibleDays, setVisibleDays] = useState(PERIODS_INITIAL_DAYS);
 	// 桌面为四列，手机为两行指标，两端统一使用在线率进度条。
@@ -372,6 +377,27 @@ export default function ServerDetailOnlineHistory({
 	}, [online?.daily_summary]);
 
 	const useMultiDayOverview = dailyRows.length > 2;
+	const overviewSlots = useMemo(
+		() =>
+			online
+				? buildOnlineTimeSlots(
+						online.periods,
+						online.window_start,
+						online.window_end,
+						FIXED_UPTIME_SLOTS,
+						{
+							tz,
+							dataStart: online.data_start,
+							dailySummary: online.daily_summary,
+						},
+					)
+				: [],
+		[online, tz],
+	);
+	const slotStepLabel = useMemo(
+		() => formatSlotStepLabel(windowSeconds, overviewSlots.length),
+		[windowSeconds, overviewSlots.length],
+	);
 	const activeDailyRow = useMemo(() => {
 		if (dailyRows.length === 0) return null;
 		if (selectedDate) {
@@ -581,10 +607,15 @@ export default function ServerDetailOnlineHistory({
 				)}
 				<DaysSelector
 					selectedDays={requestDays}
-					maxDays={guestMaxDays ?? online?.max_days ?? DAY_OPTIONS[2]}
+					maxDays={
+						guestMaxDays ??
+						online?.max_days ??
+						DAY_OPTIONS[DAY_OPTIONS.length - 1]
+					}
 					onDaysChange={(nextDays) => {
 						setDays(nextDays);
 						setSelectedDate(null);
+						setSelectedSlotIdx(null);
 						setVisibleDays(PERIODS_INITIAL_DAYS);
 					}}
 				/>
@@ -730,9 +761,12 @@ export default function ServerDetailOnlineHistory({
 							<p className="text-base font-medium">
 								{t("serverOnlineHistory.dailyOnline")}
 							</p>
-							{/* 面板时区下的 0:00–24:00 挂钟轴 */}
+							{/* 面板时区下的 0:00–24:00 挂钟轴 + 固定 60 格单格跨度 */}
 							<span className="text-[11px] leading-4 text-muted-foreground tabular-nums">
 								0:00 – 24:00{tz ? ` · ${tz}` : ""}
+								{slotStepLabel
+									? ` · 固定 ${overviewSlots.length} 格（${slotStepLabel}）`
+									: ""}
 							</span>
 						</div>
 						{useMultiDayOverview && (
@@ -765,96 +799,131 @@ export default function ServerDetailOnlineHistory({
 						)}
 					</div>
 					<TooltipProvider delayDuration={100}>
-						{!useMultiDayOverview ? (
-							<div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 md:[&>*:last-child:nth-child(odd)]:col-span-2">
-								{dailyRows.map((day) => renderDailyTimelineCard(day))}
-							</div>
-						) : dailyViewMode === "overview" ? (
+						{dailyViewMode === "overview" || !useMultiDayOverview ? (
 							<div className="mt-3 space-y-3">
-								{/* 低饱和哑光多日竖条，点击任意一天展开下方单日 24h 时间轴 */}
-								<div className="space-y-1.5">
-									<div
-										className="flex h-8 items-stretch gap-[4px] sm:gap-[8px]"
-										data-testid="daily-overview-strip"
-									>
-										{dailyRows.map((day) => {
-											const stats = getRowStats(day);
-											const isSelected = activeDailyRow?.date === day.date;
-											const barCls =
-												stats.rate === null
-													? "bg-stone-200/85 dark:bg-stone-800"
-													: stats.rate >= 99
-														? "bg-[#16965A] dark:bg-[#1FA365]"
-														: stats.rate >= 95
-															? "bg-[#C46E0A] dark:bg-[#D4801E]"
-															: "bg-[#D63030] dark:bg-[#DE4848]";
-											return (
-												<Tooltip key={day.date}>
-													<TooltipTrigger asChild>
-														<button
-															type="button"
-															data-testid="daily-overview-bar"
-															aria-label={`${day.date} ${stats.rate === null ? "暂无统计记录" : `${stats.rate.toFixed(1)}%`}`}
-															aria-pressed={isSelected}
-															onClick={() => setSelectedDate(day.date)}
-															className={cn(
-																"flex-1 cursor-pointer rounded-[2.5px] transition-transform duration-150 hover:scale-y-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-																barCls,
-																isSelected &&
-																	"scale-y-105 ring-2 ring-foreground ring-offset-1 ring-offset-card",
+								{/* 无论 1/7/30/90 天始终渲染固定 60 根细密竖条；时间跨度越短，每格精度越高 */}
+								{overviewSlots.length > 0 && (
+									<div className="space-y-1.5">
+										<div
+											className="flex h-7 items-stretch gap-[2px] sm:h-8 sm:gap-[3.5px]"
+											data-testid="daily-overview-strip"
+										>
+											{overviewSlots.map((slot) => {
+												const isSelected =
+													selectedSlotIdx !== null
+														? selectedSlotIdx === slot.index
+														: useMultiDayOverview &&
+															slot.index === overviewSlots.length - 1;
+												const rangeLabel = formatSlotRangeLabel(
+													slot.start,
+													slot.end,
+												);
+												const barCls =
+													slot.rate === null
+														? "bg-stone-200/85 dark:bg-stone-800"
+														: slot.rate >= 99
+															? "bg-[#16965A] dark:bg-[#1FA365]"
+															: slot.rate >= 95
+																? "bg-[#C46E0A] dark:bg-[#D4801E]"
+																: "bg-[#D63030] dark:bg-[#DE4848]";
+												return (
+													<Tooltip key={slot.index}>
+														<TooltipTrigger asChild>
+															<button
+																type="button"
+																data-testid="daily-overview-bar"
+																data-date={slot.date}
+																data-status={
+																	slot.rate === null
+																		? "untracked"
+																		: slot.rate >= 99
+																			? "healthy"
+																			: slot.rate >= 95
+																				? "warn"
+																				: "down"
+																}
+																aria-label={`${rangeLabel} ${slot.rate === null ? "暂无统计记录" : `${slot.rate.toFixed(1)}%`}`}
+																aria-pressed={isSelected}
+																onClick={() => {
+																	setSelectedSlotIdx(slot.index);
+																	setSelectedDate(slot.date);
+																}}
+																className={cn(
+																	"flex-1 cursor-pointer rounded-[1.5px] transition-transform duration-150 hover:scale-y-115 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
+																	barCls,
+																	isSelected &&
+																		"scale-y-110 ring-1 ring-foreground ring-offset-1 ring-offset-card",
+																)}
+															/>
+														</TooltipTrigger>
+														<TooltipContent className="rounded-[10px] px-3 py-2 text-xs">
+															<p className="mb-0.5 font-medium tabular-nums">
+																{rangeLabel}
+															</p>
+															{slot.rate === null ? (
+																<p className="text-[11px] text-muted-foreground">
+																	暂无统计记录
+																</p>
+															) : (
+																<p className="text-[11px] text-muted-foreground tabular-nums">
+																	在线率{" "}
+																	<span className="font-semibold text-foreground">
+																		{slot.rate >= 99.95
+																			? "100%"
+																			: `${slot.rate.toFixed(1)}%`}
+																	</span>{" "}
+																	· {formatDuration(slot.online_seconds)}
+																	{slot.tracked_seconds - slot.online_seconds >=
+																	60
+																		? ` · 离 ${formatDuration(slot.tracked_seconds - slot.online_seconds)}`
+																		: ""}
+																</p>
 															)}
-														/>
-													</TooltipTrigger>
-													<TooltipContent className="rounded-[10px] px-3 py-2 text-xs">
-														<p className="mb-0.5 font-medium tabular-nums">
-															{day.date}
-														</p>
-														{stats.rate === null ? (
-															<p className="text-[11px] text-muted-foreground">
-																暂无统计记录
-															</p>
-														) : (
-															<p className="text-[11px] text-muted-foreground tabular-nums">
-																在线率{" "}
-																<span className="font-semibold text-foreground">
-																	{stats.rate >= 99.95
-																		? "100%"
-																		: `${stats.rate.toFixed(1)}%`}
-																</span>{" "}
-																· {formatDuration(day.online_seconds)}
-															</p>
-														)}
-													</TooltipContent>
-												</Tooltip>
-											);
-										})}
+														</TooltipContent>
+													</Tooltip>
+												);
+											})}
+										</div>
+										<div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+											<span>
+												{overviewSlots[0]?.start.format(
+													requestDays <= 1 ? "MM-DD HH:mm" : "YYYY-MM-DD",
+												)}
+											</span>
+											<span className="hidden items-center gap-3 sm:inline-flex">
+												<span className="inline-flex items-center gap-1">
+													<span className="h-2.5 w-1 rounded-[1px] bg-[#16965A] dark:bg-[#1FA365]" />
+													正常
+												</span>
+												<span className="inline-flex items-center gap-1">
+													<span className="h-2.5 w-1 rounded-[1px] bg-[#C46E0A] dark:bg-[#D4801E]" />
+													波动
+												</span>
+												<span className="inline-flex items-center gap-1">
+													<span className="h-2.5 w-1 rounded-[1px] bg-[#D63030] dark:bg-[#DE4848]" />
+													断线
+												</span>
+												<span className="inline-flex items-center gap-1">
+													<span className="h-2.5 w-1 rounded-[1px] bg-stone-200 dark:bg-stone-700" />
+													未记录
+												</span>
+											</span>
+											<span>
+												{overviewSlots[overviewSlots.length - 1]?.end.format(
+													requestDays <= 1 ? "MM-DD HH:mm" : "YYYY-MM-DD",
+												)}
+												{useMultiDayOverview ? "（点击细条定位单日明细）" : ""}
+											</span>
+										</div>
 									</div>
-									<div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-										<span>{dailyRows[0]?.date}</span>
-										<span className="hidden items-center gap-3 sm:inline-flex">
-											<span className="inline-flex items-center gap-1">
-												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#16965A] dark:bg-[#1FA365]" />
-												正常
-											</span>
-											<span className="inline-flex items-center gap-1">
-												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#C46E0A] dark:bg-[#D4801E]" />
-												波动
-											</span>
-											<span className="inline-flex items-center gap-1">
-												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-[#D63030] dark:bg-[#DE4848]" />
-												断线
-											</span>
-											<span className="inline-flex items-center gap-1">
-												<span className="h-2.5 w-1.5 rounded-[1.5px] bg-stone-200 dark:bg-stone-700" />
-												未记录
-											</span>
-										</span>
-										<span>
-											{dailyRows[dailyRows.length - 1]?.date}（点击竖条切换单日明细）
-										</span>
+								)}
+								{!useMultiDayOverview ? (
+									<div className="grid grid-cols-1 gap-2 md:grid-cols-2 md:[&>*:last-child:nth-child(odd)]:col-span-2">
+										{dailyRows.map((day) => renderDailyTimelineCard(day))}
 									</div>
-								</div>
-								{activeDailyRow && renderDailyTimelineCard(activeDailyRow)}
+								) : (
+									activeDailyRow && renderDailyTimelineCard(activeDailyRow)
+								)}
 							</div>
 						) : (
 							<div className="mt-3 space-y-2">

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import ChartSkeleton from "@/components/loading/ChartSkeleton";
@@ -18,19 +19,35 @@ import { selectServerMetrics } from "@/lib/server-metrics";
 import { cn, formatRelativeTime, formatTime } from "@/lib/utils";
 import type { NezhaServer } from "@/types/nezha-api";
 import { HistoricalError } from "./HistoricalError";
+import {
+	ChartExpandButton,
+	type MetricChartZoomControls,
+	MetricChartZoomDialog,
+} from "./MetricChartZoomDialog";
 import type { RealtimeSeries } from "./realtime-series";
+
+function formatTransferRateMb(mbPerSec: number): string {
+	if (mbPerSec >= 1024) return `${(mbPerSec / 1024).toFixed(2)} GB/s`;
+	if (mbPerSec >= 1) return `${mbPerSec.toFixed(2)} MB/s`;
+	return `${(mbPerSec * 1024).toFixed(1)} KB/s`;
+}
+
 export function NetworkChart({
 	now,
 	data,
 	series,
 	period,
+	onPeriodChange,
+	isLogin,
+	isTsdbEnabled,
 }: {
 	now: number;
 	data: NezhaServer;
 	series: RealtimeSeries;
 	period: ChartPeriod;
-}) {
+} & MetricChartZoomControls) {
 	const { t } = useTranslation();
+	const [zoomOpen, setZoomOpen] = useState(false);
 
 	const { backgroundImage: customBackgroundImage } = useRuntimeConfig();
 
@@ -77,7 +94,7 @@ export function NetworkChart({
 		>
 			<CardContent className="px-6 py-3">
 				<section className="flex flex-col gap-1">
-					<div className="flex items-center">
+					<div className="flex items-center justify-between">
 						<section className="flex items-center gap-4">
 							<div className="flex flex-col w-20">
 								<p className="text-xs text-muted-foreground">
@@ -110,12 +127,20 @@ export function NetworkChart({
 								</div>
 							</div>
 						</section>
+						<ChartExpandButton
+							label={`${t("serverDetailChart.upload")} / ${t("serverDetailChart.download")}`}
+							onClick={() => setZoomOpen(true)}
+						/>
 					</div>
 					<HistoricalError status={history.status} />
-					<ChartContainer
-						config={chartConfig}
-						className="aspect-auto h-[130px] w-full"
+					<div
+						className="cursor-zoom-in"
+						onDoubleClick={() => setZoomOpen(true)}
 					>
+						<ChartContainer
+							config={chartConfig}
+							className="aspect-auto h-[130px] w-full"
+						>
 						{isNetworkLoading ? (
 							<ChartSkeleton />
 						) : (
@@ -199,8 +224,41 @@ export function NetworkChart({
 							</LineChart>
 						)}
 					</ChartContainer>
+					</div>
 				</section>
 			</CardContent>
+			<MetricChartZoomDialog
+				open={zoomOpen}
+				onOpenChange={setZoomOpen}
+				title={`${t("serverDetailChart.upload")} / ${t("serverDetailChart.download")}`}
+				subtitle={`↑ ${formatTransferRateMb(up)} · ↓ ${formatTransferRateMb(down)}`}
+				data={displayData}
+				isLoading={isNetworkLoading}
+				chartKind="line"
+				series={[
+					{
+						dataKey: "upload",
+						label: t("serverDetailChart.upload"),
+						color: "hsl(var(--chart-1))",
+						type: "linear",
+						formatValue: formatTransferRateMb,
+					},
+					{
+						dataKey: "download",
+						label: t("serverDetailChart.download"),
+						color: "hsl(var(--chart-4))",
+						type: "linear",
+						formatValue: formatTransferRateMb,
+					},
+				]}
+				yTickFormatter={(v) =>
+					v >= 1 ? `${v.toFixed(1)}M/s` : `${(v * 1024).toFixed(0)}K/s`
+				}
+				period={period}
+				onPeriodChange={onPeriodChange}
+				isLogin={isLogin}
+				isTsdbEnabled={isTsdbEnabled}
+			/>
 		</Card>
 	);
 }

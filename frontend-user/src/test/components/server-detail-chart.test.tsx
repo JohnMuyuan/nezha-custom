@@ -50,6 +50,7 @@ vi.mock("recharts", () => {
 		Area: createElement("area"),
 		AreaChart,
 		BarChart: genericChart,
+		Brush: createElement("brush"),
 		CartesianGrid: createElement("grid"),
 		ComposedChart: genericChart,
 		FunnelChart: genericChart,
@@ -61,6 +62,7 @@ vi.mock("recharts", () => {
 		PieChart: genericChart,
 		RadarChart: genericChart,
 		RadialBarChart: genericChart,
+		ReferenceArea: createElement("reference-area"),
 		ResponsiveContainer: ({ children }: { children?: ReactNode }) => (
 			<div data-testid="responsive-chart">{children}</div>
 		),
@@ -526,5 +528,18 @@ describe("ServerDetailChart", () => {
 		);
 		for (const key of ["cpu", "gpu", "mem", "disk", "process", "upload", "tcp"])
 			expect(chartSeries(key)).toEqual([]);
+	});
+
+	it("opens the zoomable metric dialog when clicking a chart expand button", async () => {
+		seedWebSocketData();
+		renderWithQuery(<ServerDetailChart server_id="7" />);
+		const expandButtons = await screen.findAllByTestId("chart-expand-btn");
+		expect(expandButtons.length).toBeGreaterThanOrEqual(6);
+
+		await userEvent.setup().click(expandButtons[0]);
+		const dialog = await screen.findByTestId("metric-zoom-dialog");
+		expect(dialog).toHaveTextContent("CPU");
+		expect(dialog).toHaveTextContent("放大");
+		expect(dialog).toHaveTextContent("Y 轴自适应");
 	});
 });

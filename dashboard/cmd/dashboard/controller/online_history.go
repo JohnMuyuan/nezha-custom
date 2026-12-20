@@ -54,7 +54,7 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 	if maxDays < model.MinOnlineStatsDays || maxDays > model.MaxOnlineStatsDays {
 		maxDays = model.DefaultOnlineStatsDays
 	}
-	// 游客允许查看最多 30 天在线率历史（受限于后台配置的保留天数），不再锁定 1 天。
+	// 游客允许查看最多 90 天在线率历史（受限于后台配置的保留天数）。
 	if !isMember && maxDays > model.GuestMaxOnlineStatsDays {
 		maxDays = model.GuestMaxOnlineStatsDays
 	}
@@ -123,6 +123,12 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		summaryPeriods, now, days, loc, dataStart,
 	)
 
+	var dataStartPtr *time.Time
+	if !dataStart.IsZero() {
+		ds := dataStart.UTC()
+		dataStartPtr = &ds
+	}
+
 	return &model.OnlineHistoryResponse{
 		ServerID:           serverID,
 		ServerName:         server.Name,
@@ -137,6 +143,7 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		TrackedSeconds:     trackedSeconds,
 		TrackedDays:        trackedDays,
 		TrackedOnlineRate:  trackedRate,
+		DataStart:          dataStartPtr,
 		CurrentlyOnline:    currentlyOnline,
 		LastActive:         lastActive,
 		Periods:            utcPeriods,
@@ -189,7 +196,7 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 		maxDays = model.GuestMaxOnlineStatsDays
 	}
 
-	days := model.GuestMaxOnlineStatsDays
+	days := 30
 	if daysStr := c.Query("days"); daysStr != "" {
 		d, err := strconv.Atoi(daysStr)
 		if err != nil || d < 1 {
@@ -197,14 +204,27 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 		}
 		days = d
 	}
-	if days > model.GuestMaxOnlineStatsDays && !isMember {
-		days = model.GuestMaxOnlineStatsDays
+	if days > maxDays {
+		days = maxDays
 	}
 	if days > 90 {
 		days = 90
 	}
 
-	cacheKey := fmt.Sprintf("online-summary::%d::%d::%s", days, maxDays, serviceResponseCacheKey(c))
+	slotCount := model.DefaultOnlineSummarySlots
+	if slotsStr := c.Query("slots"); slotsStr != "" {
+		if s, err := strconv.Atoi(slotsStr); err == nil {
+			if s < model.MinOnlineSummarySlots {
+				s = model.MinOnlineSummarySlots
+			}
+			if s > model.MaxOnlineSummarySlots {
+				s = model.MaxOnlineSummarySlots
+			}
+			slotCount = s
+		}
+	}
+
+	cacheKey := fmt.Sprintf("online-summary::%d::%d::%d::%s", days, maxDays, slotCount, serviceResponseCacheKey(c))
 	now := time.Now()
 
 	onlineSummaryCacheMu.RLock()
@@ -215,7 +235,7 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 	onlineSummaryCacheMu.RUnlock()
 
 	v, err, _ := requestGroup.Do(cacheKey, func() (any, error) {
-		resp, err := buildServerOnlineSummary(c, days, maxDays, time.Now())
+		resp, err := buildServerOnlineSummary(c, days, maxDays, slotCount, time.Now())
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +261,7 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 	return v.(*model.OnlineSummaryResponse), nil
 }
 
-func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) (*model.OnlineSummaryResponse, error) {
+func buildServerOnlineSummary(c *gin.Context, days, maxDays, slotCount int, now time.Time) (*model.OnlineSummaryResponse, error) {
 	loc := singleton.Loc
 	if loc == nil {
 		loc = time.UTC
@@ -259,8 +279,13 @@ func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) 
 
 	windowStart := model.OnlineSummaryWindowStart(now, days, loc)
 	windowEnd := now.UTC()
+	slotWindowStart := windowEnd.Add(-time.Duration(days) * 24 * time.Hour)
+	queryStart := windowStart
+	if slotWindowStart.Before(queryStart) {
+		queryStart = slotWindowStart
+	}
 
-	sessionsByServer, globalEarliest, err := singleton.OnlineHistoryShared.SessionsByServers(visibleIDs, windowStart, windowEnd)
+	sessionsByServer, globalEarliest, err := singleton.OnlineHistoryShared.SessionsByServers(visibleIDs, queryStart, windowEnd)
 	if err != nil {
 		return nil, newGormError("%v", err)
 	}
@@ -278,6 +303,10 @@ func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) 
 			periods, now, days, loc, dataStart,
 		)
 
+		slotPeriods := model.ClipOnlineSessions(sessions, slotWindowStart, windowEnd)
+		slotDataStart := resolveServerDataStart(srv, sessions, globalEarliest, slotWindowStart)
+		slots := model.BuildOnlineSummarySlots(slotPeriods, slotWindowStart, windowEnd, slotCount, slotDataStart)
+
 		runtime := srv.RuntimeSnapshot()
 		currentlyOnline := (runtime.Reporting && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= model.OnlineActiveWindow) || runtime.IsUDPAlive(now)
 
@@ -289,12 +318,14 @@ func buildServerOnlineSummary(c *gin.Context, days, maxDays int, now time.Time) 
 			TrackedDays:        trackedDays,
 			CurrentlyOnline:    currentlyOnline,
 			Daily:              daily,
+			Slots:              slots,
 		}
 	}
 
 	return &model.OnlineSummaryResponse{
 		Days:        days,
 		MaxDays:     maxDays,
+		Slots:       slotCount,
 		Timezone:    loc.String(),
 		WindowStart: windowStart,
 		WindowEnd:   windowEnd,

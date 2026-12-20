@@ -235,6 +235,7 @@ export interface OnlineHistoryData {
 	tracked_seconds?: number;
 	tracked_days?: number;
 	tracked_online_rate?: number | null;
+	data_start?: string;
 	currently_online: boolean;
 	last_active?: string;
 	periods: OnlinePeriod[];
@@ -253,6 +254,13 @@ export interface DailyOnlineSummaryDay {
 	tracked_seconds: number;
 }
 
+export interface OnlineSummarySlot {
+	start: string;
+	end: string;
+	online_seconds: number;
+	tracked_seconds: number;
+}
+
 export interface ServerOnlineSummary {
 	server_id: number;
 	online_rate: number | null;
@@ -261,11 +269,13 @@ export interface ServerOnlineSummary {
 	tracked_days: number;
 	currently_online: boolean;
 	daily: DailyOnlineSummaryDay[];
+	slots?: OnlineSummarySlot[];
 }
 
 export interface OnlineSummaryData {
 	days: number;
 	max_days: number;
+	slots?: number;
 	timezone?: string;
 	window_start: string;
 	window_end: string;

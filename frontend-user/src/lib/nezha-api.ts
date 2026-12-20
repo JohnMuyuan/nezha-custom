@@ -130,10 +130,11 @@ export const fetchServerOnlineHistory = async (
 
 export const fetchServerOnlineSummary = async (
 	days = 30,
+	slots = 60,
 	options?: ApiRequestOptions,
 ): Promise<OnlineSummaryResponse> => {
 	const data = await requestJson<OnlineSummaryResponse>(
-		`/api/v1/server/online-summary?days=${days}`,
+		`/api/v1/server/online-summary?days=${days}&slots=${slots}`,
 		options,
 	);
 	return data;

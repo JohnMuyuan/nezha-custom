@@ -10,10 +10,13 @@ import (
 // 在线统计窗口的取值边界（天）。后台管理端可设置统计范围，查询窗口不允许
 // 超过该设置，历史数据按该设置做保留清理。
 const (
-	DefaultOnlineStatsDays  = 7
-	GuestMaxOnlineStatsDays = 30
-	MinOnlineStatsDays      = 7
-	MaxOnlineStatsDays      = 3650
+	DefaultOnlineStatsDays    = 7
+	GuestMaxOnlineStatsDays   = 90
+	MinOnlineStatsDays        = 7
+	MaxOnlineStatsDays        = 3650
+	DefaultOnlineSummarySlots = 60
+	MinOnlineSummarySlots     = 12
+	MaxOnlineSummarySlots     = 120
 )
 
 // OnlineActiveWindow 服务器状态上报距该窗口内视为在线。与 MCP server.list
@@ -73,10 +76,11 @@ type OnlineHistoryResponse struct {
 	WindowEnd          time.Time `json:"window_end"`
 	TotalOnlineSeconds uint64    `json:"total_online_seconds"`
 	OnlineRate         float64   `json:"online_rate"`
-	TrackedSeconds     uint64    `json:"tracked_seconds,omitempty"`
-	TrackedDays        int       `json:"tracked_days,omitempty"`
-	TrackedOnlineRate  *float64  `json:"tracked_online_rate,omitempty"`
-	CurrentlyOnline    bool      `json:"currently_online"`
+	TrackedSeconds     uint64                  `json:"tracked_seconds,omitempty"`
+	TrackedDays        int                     `json:"tracked_days,omitempty"`
+	TrackedOnlineRate  *float64                `json:"tracked_online_rate,omitempty"`
+	DataStart          *time.Time              `json:"data_start,omitempty"`
+	CurrentlyOnline    bool                    `json:"currently_online"`
 	// 从未上报过的服务器该值为 nil；指针避免把 Go 零值时间序列化成 0001-01-01
 	LastActive   *time.Time              `json:"last_active,omitempty"`
 	Periods      []OnlinePeriod          `json:"periods"`
@@ -92,6 +96,15 @@ type DailyOnlineSummaryDay struct {
 	TrackedSeconds uint64 `json:"tracked_seconds"`
 }
 
+// OnlineSummarySlot 是将在线统计窗口等分为固定格数后的单个时间槽。
+// 无论总跨度为 1/7/30/90 天，格子数保持固定，每格对应更精细或更长的连续时段。
+type OnlineSummarySlot struct {
+	Start          time.Time `json:"start"`
+	End            time.Time `json:"end"`
+	OnlineSeconds  uint64    `json:"online_seconds"`
+	TrackedSeconds uint64    `json:"tracked_seconds"`
+}
+
 // ServerOnlineSummary 是单台服务器在首页卡片展示用的最近 N 天在线率摘要。
 type ServerOnlineSummary struct {
 	ServerID           uint64                  `json:"server_id"`
@@ -101,12 +114,14 @@ type ServerOnlineSummary struct {
 	TrackedDays        int                     `json:"tracked_days"`
 	CurrentlyOnline    bool                    `json:"currently_online"`
 	Daily              []DailyOnlineSummaryDay `json:"daily"`
+	Slots              []OnlineSummarySlot     `json:"slots,omitempty"`
 }
 
 // OnlineSummaryResponse 批量返回所有可见服务器的最近 N 天在线率摘要。
 type OnlineSummaryResponse struct {
 	Days        int                            `json:"days"`
 	MaxDays     int                            `json:"max_days"`
+	Slots       int                            `json:"slots,omitempty"`
 	Timezone    string                         `json:"timezone"`
 	WindowStart time.Time                      `json:"window_start"`
 	WindowEnd   time.Time                      `json:"window_end"`
@@ -226,6 +241,89 @@ func BuildDailyOnlineSummary(
 		rate = &v
 	}
 	return daily, totalOnline, totalTracked, trackedDays, rate
+}
+
+// BuildOnlineSummarySlots 将 [windowStart, windowEnd] 均匀切分为 slotCount 个固定时间槽，
+// 精确汇总每个槽位内的在线秒数与有效统计秒数（早于 dataStart 的部分不计入分母）。
+func BuildOnlineSummarySlots(
+	periods []OnlinePeriod,
+	windowStart, windowEnd time.Time,
+	slotCount int,
+	dataStart time.Time,
+) []OnlineSummarySlot {
+	if slotCount < 1 {
+		slotCount = DefaultOnlineSummarySlots
+	}
+	startUTC := windowStart.UTC()
+	endUTC := windowEnd.UTC()
+	totalDur := endUTC.Sub(startUTC)
+	if totalDur <= 0 {
+		return nil
+	}
+
+	slots := make([]OnlineSummarySlot, slotCount)
+	slotStarts := make([]time.Time, slotCount)
+	slotEnds := make([]time.Time, slotCount)
+	for i := 0; i < slotCount; i++ {
+		s := startUTC.Add(time.Duration(int64(totalDur) * int64(i) / int64(slotCount)))
+		var e time.Time
+		if i == slotCount-1 {
+			e = endUTC
+		} else {
+			e = startUTC.Add(time.Duration(int64(totalDur) * int64(i+1) / int64(slotCount)))
+		}
+		slotStarts[i] = s
+		slotEnds[i] = e
+		slots[i] = OnlineSummarySlot{Start: s, End: e}
+	}
+
+	slotDurations := make([]time.Duration, slotCount)
+	for _, p := range periods {
+		pStart := p.Start.UTC()
+		pEnd := p.End.UTC()
+		if !pStart.Before(pEnd) {
+			continue
+		}
+		i := sort.Search(slotCount, func(idx int) bool {
+			return slotStarts[idx].After(pStart)
+		}) - 1
+		if i < 0 {
+			i = 0
+		}
+		for ; i < slotCount && slotStarts[i].Before(pEnd); i++ {
+			overlapStart := maxTime(pStart, slotStarts[i])
+			overlapEnd := minTime(pEnd, slotEnds[i])
+			if overlapStart.Before(overlapEnd) {
+				slotDurations[i] += overlapEnd.Sub(overlapStart)
+			}
+		}
+	}
+
+	var dataStartUTC time.Time
+	if !dataStart.IsZero() {
+		dataStartUTC = dataStart.UTC()
+	}
+
+	for i := range slots {
+		var trackedDur time.Duration
+		if !dataStartUTC.IsZero() && slotEnds[i].After(dataStartUTC) {
+			tStart := maxTime(slotStarts[i], dataStartUTC)
+			if tStart.Before(slotEnds[i]) {
+				trackedDur = slotEnds[i].Sub(tStart)
+			}
+		}
+		if slotDurations[i] > trackedDur {
+			trackedDur = slotDurations[i]
+		}
+		onlineSec := uint64(math.Round(slotDurations[i].Seconds()))
+		trackedSec := uint64(math.Round(trackedDur.Seconds()))
+		if onlineSec > trackedSec {
+			onlineSec = trackedSec
+		}
+		slots[i].OnlineSeconds = onlineSec
+		slots[i].TrackedSeconds = trackedSec
+	}
+	return slots
 }
 
 // ClipOnlineSessions 把与窗口 [windowStart, windowEnd) 相交的会话裁剪成
