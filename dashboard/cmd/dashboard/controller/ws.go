@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -20,6 +21,17 @@ import (
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/utils"
 	"github.com/nezhahq/nezha/service/singleton"
+)
+
+const (
+	wsMaxConnsPerIP     = 8
+	wsMaxGlobalConns    = 120
+	wsWriteTimeout      = 8 * time.Second
+	wsPongWait          = 60 * time.Second
+	wsPushInterval      = 2 * time.Second
+	wsPingEveryTicks    = 4
+	wsStatCacheTTL      = 1 * time.Second
+	wsStatCacheMaxItems = 64
 )
 
 var upgrader *websocket.Upgrader
@@ -143,6 +155,22 @@ func serverStream(c *gin.Context) (any, error) {
 		return nil, newWsError("%v", err)
 	}
 
+	userIp := rateLimitClientIP(c)
+	if userIp == "" {
+		userIp = c.RemoteIP()
+	}
+
+	// Reject before WebSocket upgrade when the global pool is full and this IP
+	// would not free a slot via per-IP oldest eviction.
+	if singleton.GetOnlineUserCount() >= wsMaxGlobalConns && singleton.CountOnlineUsersByIP(userIp) < wsMaxConnsPerIP {
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, model.CommonResponse[any]{
+			Success: false,
+			Error:   "当前实时连接数已达上限，请稍后再试",
+		})
+		return nil, errNoop
+	}
+
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return nil, newWsError("%v", err)
@@ -151,11 +179,6 @@ func serverStream(c *gin.Context) (any, error) {
 
 	deregisterPAT := registerPATConnection(c, func() { _ = conn.Close() })
 	defer deregisterPAT()
-
-	userIp := c.GetString(model.CtxKeyRealIPStr)
-	if userIp == "" {
-		userIp = c.RemoteIP()
-	}
 
 	u, isMember := c.Get(model.CtxKeyAuthorizedUser)
 	var (
@@ -169,41 +192,84 @@ func serverStream(c *gin.Context) (any, error) {
 	}
 	patAccessor, patCacheKey := patStreamContext(c)
 
-	singleton.AddOnlineUser(connId, &model.OnlineUser{
+	_, rejected := singleton.AddOnlineUserWithLimit(connId, &model.OnlineUser{
 		UserID:      userId,
 		IP:          userIp,
 		ConnectedAt: time.Now(),
 		Conn:        conn,
-	})
+	}, wsMaxConnsPerIP, wsMaxGlobalConns)
+	if rejected {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "too many connections"),
+			time.Now().Add(time.Second),
+		)
+		return nil, newWsError("")
+	}
 	defer singleton.RemoveOnlineUser(connId)
+
+	// Drain client control/close/pong frames so half-open or leaked sockets are
+	// reaped promptly instead of spinning the push loop forever.
+	readDone := make(chan struct{})
+	conn.SetReadLimit(1024)
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
+	go func() {
+		defer close(readDone)
+		for {
+			if _, _, readErr := conn.ReadMessage(); readErr != nil {
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		}
+	}()
+
+	ticker := time.NewTicker(wsPushInterval)
+	defer ticker.Stop()
 
 	count := 0
 	for {
 		stat, err := getServerStat(count == 0, userId, isAdmin, patAccessor, patCacheKey)
 		if err != nil {
 			// A malformed sample must not spin a core per connected viewer.
-			time.Sleep(2 * time.Second)
-			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
+			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)) != nil {
 				break
 			}
-			continue
-		}
-		if err := conn.WriteMessage(websocket.TextMessage, stat); err != nil {
-			break
-		}
-		count += 1
-		if count%4 == 0 {
-			err = conn.WriteMessage(websocket.PingMessage, []byte{})
-			if err != nil {
+		} else {
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := conn.WriteMessage(websocket.TextMessage, stat); err != nil {
 				break
 			}
+			count += 1
+			if count%wsPingEveryTicks == 0 {
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)); err != nil {
+					break
+				}
+			}
 		}
-		time.Sleep(time.Second * 2)
+
+		select {
+		case <-readDone:
+			return nil, newWsError("")
+		case <-ticker.C:
+		}
 	}
 	return nil, newWsError("")
 }
 
 var requestGroup singleflight.Group
+
+type wsStatCacheEntry struct {
+	payload   []byte
+	expiresAt time.Time
+}
+
+var (
+	wsStatCacheMu sync.RWMutex
+	wsStatCache   = make(map[string]wsStatCacheEntry)
+)
 
 // getServerStat returns the websocket frame the viewer is allowed to see.
 // The cache key must include the viewer's identity because the projection
@@ -215,16 +281,49 @@ var requestGroup singleflight.Group
 // limited tokens for the same user do not share a singleflight projection.
 func getServerStat(withPublicNote bool, viewerUserID uint64, viewerIsAdmin bool, pat model.APITokenAccessor, patCacheKey string) ([]byte, error) {
 	cacheKey := fmt.Sprintf("serverStats::%t::%t::%d::%s", withPublicNote, viewerIsAdmin, viewerUserID, patCacheKey)
+
+	// Reuse steady-state frames for 1s across staggered viewer tickers so many
+	// concurrent viewers do not repeatedly marshal identical JSON on a 1-vCPU host.
+	if !withPublicNote {
+		now := time.Now()
+		wsStatCacheMu.RLock()
+		entry, ok := wsStatCache[cacheKey]
+		wsStatCacheMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			return entry.payload, nil
+		}
+	}
+
 	v, err, _ := requestGroup.Do(cacheKey, func() (any, error) {
 		servers := filterServersForViewer(
 			singleton.ServerShared.GetSortedList(),
 			viewerUserID, viewerIsAdmin, withPublicNote, pat,
 		)
-		return json.Marshal(model.StreamServerData{
+		payload, marshalErr := json.Marshal(model.StreamServerData{
 			Now:     time.Now().Unix() * 1000,
 			Online:  singleton.GetOnlineUserCount(),
 			Servers: servers,
 		})
+		if marshalErr == nil && !withPublicNote {
+			now := time.Now()
+			wsStatCacheMu.Lock()
+			if len(wsStatCache) >= wsStatCacheMaxItems {
+				for k, e := range wsStatCache {
+					if !now.Before(e.expiresAt) {
+						delete(wsStatCache, k)
+					}
+				}
+				if len(wsStatCache) >= wsStatCacheMaxItems {
+					clear(wsStatCache)
+				}
+			}
+			wsStatCache[cacheKey] = wsStatCacheEntry{
+				payload:   payload,
+				expiresAt: now.Add(wsStatCacheTTL),
+			}
+			wsStatCacheMu.Unlock()
+		}
+		return payload, marshalErr
 	})
 
 	return v.([]byte), err

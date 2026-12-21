@@ -59,17 +59,33 @@ type AgentRelayClass struct {
 	connSeq   atomic.Uint64
 	connBySrv map[uint64]relayConnEntry
 
-	stateMu     sync.Mutex
-	inflight    map[uint64]*relayInflightSwitch
-	autoRetryAt map[uint64]time.Time
+	stateMu         sync.Mutex
+	inflight        map[uint64]*relayInflightSwitch
+	autoRetryAt     map[uint64]time.Time
+	hasPendingRoute atomic.Bool
+	pendingGen      atomic.Uint64
 }
 
 func NewAgentRelayClass() *AgentRelayClass {
-	return &AgentRelayClass{
+	ar := &AgentRelayClass{
 		connBySrv:   make(map[uint64]relayConnEntry),
 		inflight:    make(map[uint64]*relayInflightSwitch),
 		autoRetryAt: make(map[uint64]time.Time),
 	}
+	ar.hasPendingRoute.Store(true)
+	return ar
+}
+
+// MarkPendingRoutesDirty re-enables DB checks for pending relay routes on agent
+// reconnects after any route transitions into pending state.
+func (ar *AgentRelayClass) MarkPendingRoutesDirty() {
+	if ar == nil {
+		return
+	}
+	ar.stateMu.Lock()
+	ar.pendingGen.Add(1)
+	ar.hasPendingRoute.Store(true)
+	ar.stateMu.Unlock()
 }
 
 func normalizeRelayIP(raw string) string {
@@ -315,8 +331,22 @@ func (ar *AgentRelayClass) OnAgentReconnect(serverID uint64, rawIP string) {
 }
 
 func (ar *AgentRelayClass) checkPendingRouteOnReconnect(serverID uint64, ip string) {
+	if !ar.hasPendingRoute.Load() {
+		return
+	}
+	gen := ar.pendingGen.Load()
 	var route model.AgentRelayRoute
-	if res := DB.Where("server_id = ? AND status = ?", serverID, model.RelayRouteStatusPending).Limit(1).Find(&route); res.Error != nil || res.RowsAffected == 0 {
+	if res := DB.Where("server_id = ? AND status = ?", serverID, model.RelayRouteStatusPending).Limit(1).Find(&route); res.Error != nil {
+		return
+	} else if res.RowsAffected == 0 {
+		var pendingCount int64
+		if err := DB.Model(&model.AgentRelayRoute{}).Where("status = ?", model.RelayRouteStatusPending).Count(&pendingCount).Error; err == nil && pendingCount == 0 {
+			ar.stateMu.Lock()
+			if ar.pendingGen.Load() == gen {
+				ar.hasPendingRoute.Store(false)
+			}
+			ar.stateMu.Unlock()
+		}
 		return
 	}
 
@@ -802,6 +832,7 @@ func (ar *AgentRelayClass) StopNode(ctx context.Context, nodeID uint64, remove, 
 		}).Error; err != nil {
 			return model.AgentRelayNodeView{}, err
 		}
+		ar.MarkPendingRoutesDirty()
 		if err := DB.Delete(node).Error; err != nil {
 			return model.AgentRelayNodeView{}, err
 		}
@@ -1019,6 +1050,7 @@ func (ar *AgentRelayClass) ApplyRoute(ctx context.Context, serverID uint64, rela
 		route.PendingNonce = ""
 		route.LastMessage = fmt.Sprintf("目标当前离线，已排队（%s），下次连上 TCP 控制通道时将自动下发；也可点击「复制手动命令」在 SSH 里立即切换", target.summary)
 		_ = DB.Save(&route).Error
+		ar.MarkPendingRoutesDirty()
 		return route, nil
 	}
 

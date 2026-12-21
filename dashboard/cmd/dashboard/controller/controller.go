@@ -85,23 +85,33 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	r.GET("/agent-upgrade/download/:token", serveAgentUpgradeBinary)
 	registerAgentcompatRoutes(r)
 
+	// Per-router tiered IP rate limiters protect heavy DB queries, public
+	// bootstrap polling, WebSocket upgrades, and login endpoints from runaway
+	// scripts without affecting normal multi-tab browsing or HA internal probes.
+	rlPublicAuth := newIPRateLimiter("public-auth", 0.25, 12).Middleware()
+	rlPublicBootstrap := newIPRateLimiter("public-bootstrap", 1.0, 30).Middleware()
+	rlHeavyMetrics := newIPRateLimiter("heavy-metrics", 1.5, 30).Middleware()
+	rlHeavyQuery := newIPRateLimiter("heavy-query", 0.5, 18).Middleware()
+	rlWSUpgrade := newIPRateLimiter("ws-upgrade", 0.25, 10).Middleware()
+	rlHeavyAdmin := newIPRateLimiter("heavy-admin", 0.2, 6).Middleware()
+
 	// 所有 /api/v1 请求体统一限长：ShouldBindJSON 会完整读取请求体
 	// （GHSA-8fgr-wx8p-v6q7）。
 	api := r.Group("api/v1", restRequestBodyLimitMiddleware(restAPIRequestMaxBodyBytes))
 	api.GET("/health", getHAHealth)
 	api.POST("/ha/standby-sync", receiveStandbySync)
 	api.GET("/ha/standby-presence", serveStandbyPresence)
-	api.POST("/login", authMiddleware.LoginHandler)
+	api.POST("/login", rlPublicAuth, authMiddleware.LoginHandler)
 	api.GET("/auth/policy", commonHandler(getAuthPolicy))
-	api.POST("/passkey/login/begin", commonHandler(passkeyLoginBegin))
-	api.POST("/passkey/login/finish", commonHandler(passkeyLoginFinish(authMiddleware)))
-	api.POST("/passkey/login/totp", commonHandler(passkeyLoginTOTP(authMiddleware)))
+	api.POST("/passkey/login/begin", rlPublicAuth, commonHandler(passkeyLoginBegin))
+	api.POST("/passkey/login/finish", rlPublicAuth, commonHandler(passkeyLoginFinish(authMiddleware)))
+	api.POST("/passkey/login/totp", rlPublicAuth, commonHandler(passkeyLoginTOTP(authMiddleware)))
 
 	fallbackAuthMw := fallbackAuthMiddleware(authMiddleware)
 	fallbackAuth := api.Group("", fallbackAuthMw)
 	// Binding needs the real JWT session; anonymous OAuth login remains available.
 	fallbackAuth.GET("/oauth2/:provider", commonHandler(oauth2redirect))
-	fallbackAuth.GET("/setting", commonHandler(listConfig))
+	fallbackAuth.GET("/setting", rlPublicBootstrap, commonHandler(listConfig))
 	fallbackAuth.GET("/oauth2/callback", commonHandler(oauth2callback(authMiddleware)))
 	// With several providers each one is given its own callback path.
 	fallbackAuth.GET("/oauth2/callback/:provider", commonHandler(oauth2callback(authMiddleware)))
@@ -115,19 +125,19 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	optionalAuthMw := utils.IfOr(singleton.Conf.ForceAuth, authMw, patOrFallbackAuthMiddleware(patMw, fallbackAuthMw))
 
 	optionalAuth := api.Group("", optionalAuthMw)
-	optionalAuth.GET("/ws/server", restScopeMiddleware(model.ScopeInventoryRead), commonHandler(serverStream))
-	optionalAuth.GET("/server-group", restScopeMiddleware(model.ScopeInventoryRead), commonHandler(listServerGroup))
+	optionalAuth.GET("/ws/server", rlWSUpgrade, restScopeMiddleware(model.ScopeInventoryRead), commonHandler(serverStream))
+	optionalAuth.GET("/server-group", rlPublicBootstrap, restScopeMiddleware(model.ScopeInventoryRead), commonHandler(listServerGroup))
 
-	optionalAuth.GET("/service", restScopeMiddleware(model.ScopeServiceRead), commonHandler(showService))
-	optionalAuth.GET("/service/server", restScopeMiddleware(model.ScopeServiceRead), commonHandler(listServerWithServices))
-	optionalAuth.GET("/service/latency-overview", restScopeMiddleware(model.ScopeServiceRead), commonHandler(getLatencyOverview))
-	optionalAuth.GET("/service/:id/history", restScopeMiddleware(model.ScopeServiceRead), commonHandler(getServiceHistory))
-	optionalAuth.GET("/server/:id/service", restScopeMiddleware(model.ScopeServiceRead), commonHandler(listServerServices))
-	optionalAuth.GET("/server/:id/metrics", restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerMetrics))
-	optionalAuth.GET("/server/online-summary", restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerOnlineSummary))
-	optionalAuth.GET("/server/:id/online-history", restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerOnlineHistory))
-	optionalAuth.GET("/inspections", restScopeMiddleware(model.ScopeServerRead), commonHandler(listServerInspections))
-	optionalAuth.GET("/server/:id/inspection", restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerInspection))
+	optionalAuth.GET("/service", rlPublicBootstrap, restScopeMiddleware(model.ScopeServiceRead), commonHandler(showService))
+	optionalAuth.GET("/service/server", rlHeavyQuery, restScopeMiddleware(model.ScopeServiceRead), commonHandler(listServerWithServices))
+	optionalAuth.GET("/service/latency-overview", rlHeavyQuery, restScopeMiddleware(model.ScopeServiceRead), commonHandler(getLatencyOverview))
+	optionalAuth.GET("/service/:id/history", rlHeavyQuery, restScopeMiddleware(model.ScopeServiceRead), commonHandler(getServiceHistory))
+	optionalAuth.GET("/server/:id/service", rlHeavyQuery, restScopeMiddleware(model.ScopeServiceRead), commonHandler(listServerServices))
+	optionalAuth.GET("/server/:id/metrics", rlHeavyMetrics, restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerMetrics))
+	optionalAuth.GET("/server/online-summary", rlHeavyQuery, restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerOnlineSummary))
+	optionalAuth.GET("/server/:id/online-history", rlHeavyQuery, restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerOnlineHistory))
+	optionalAuth.GET("/inspections", rlHeavyQuery, restScopeMiddleware(model.ScopeServerRead), commonHandler(listServerInspections))
+	optionalAuth.GET("/server/:id/inspection", rlHeavyQuery, restScopeMiddleware(model.ScopeServerRead), commonHandler(getServerInspection))
 
 	// CSRF middleware applies group-wide. Safe methods short-circuit and
 	// PAT bearer requests bypass — so the only callers gated are
@@ -242,12 +252,12 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	auth.POST("/online-user/batch-block", restScopeMiddleware(model.ScopeAdminAll), adminHandler(batchBlockOnlineUser))
 	auth.PATCH("/setting", restScopeMiddleware(model.ScopeAdminAll), adminHandler(updateConfig))
 	auth.POST("/setting/expiry-notify/test", restScopeMiddleware(model.ScopeAdminAll), adminHandler(testExpiryNotification))
-	auth.POST("/inspections/run-all", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runAllServerInspections))
+	auth.POST("/inspections/run-all", rlHeavyAdmin, restScopeMiddleware(model.ScopeAdminAll), adminHandler(runAllServerInspections))
 	auth.POST("/inspections/:id/run", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runServerInspection))
 	auth.POST("/maintenance", restScopeMiddleware(model.ScopeAdminAll), adminHandler(runMaintenance))
 	auth.GET("/database/usage", restScopeMiddleware(model.ScopeAdminAll), adminHandler(getDatabaseUsage))
-	auth.POST("/database/history-cleanup", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startHistoryCleanup))
-	auth.POST("/database/compact", restScopeMiddleware(model.ScopeAdminAll), adminHandler(startDatabaseCompaction))
+	auth.POST("/database/history-cleanup", rlHeavyAdmin, restScopeMiddleware(model.ScopeAdminAll), adminHandler(startHistoryCleanup))
+	auth.POST("/database/compact", rlHeavyAdmin, restScopeMiddleware(model.ScopeAdminAll), adminHandler(startDatabaseCompaction))
 	auth.PUT("/database/history-retention", restScopeMiddleware(model.ScopeAdminAll), adminHandler(setHistoryRetention))
 
 	aiOpsGroup := auth.Group("/ai-ops", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
@@ -269,8 +279,8 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	backupGroup := auth.Group("/backup", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
 	backupGroup.GET("/config", adminHandler(getBackupConfig))
 	backupGroup.PUT("/config", adminHandler(updateBackupConfig))
-	backupGroup.POST("/export", adminHandler(exportBackupArchive))
-	backupGroup.POST("/telegram-now", adminHandler(triggerTelegramBackupNow))
+	backupGroup.POST("/export", rlHeavyAdmin, adminHandler(exportBackupArchive))
+	backupGroup.POST("/telegram-now", rlHeavyAdmin, adminHandler(triggerTelegramBackupNow))
 	backupGroup.POST("/restore", adminHandler(restoreBackupArchive))
 	backupGroup.POST("/migrate-agents", adminHandler(batchMigrateAgents))
 
