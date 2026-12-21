@@ -399,7 +399,8 @@ func (s *HAStandbyClass) BuildSyncPayload() (model.HASyncPayload, error) {
 		return model.HASyncPayload{}, err
 	}
 	syncServers := make([]model.HASyncServer, 0, len(servers))
-	for _, srv := range servers {
+	for i := range servers {
+		srv := &servers[i]
 		syncServers = append(syncServers, model.HASyncServer{
 			ID:           srv.ID,
 			UserID:       srv.UserID,

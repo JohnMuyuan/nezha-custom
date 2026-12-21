@@ -82,6 +82,9 @@ func initSystem(bus chan<- *model.Service) error {
 		return nil
 	}
 
+	// 启动时立刻滚存所有开启自动续费且已过期的服务器公开备注到期日
+	singleton.RefreshAutoRenewalPublicNotes(time.Now())
+
 	if err := singleton.RegisterAutoHistoryCleanupCron(); err != nil {
 		return err
 	}
@@ -133,8 +136,9 @@ func initSystem(bus chan<- *model.Service) error {
 			singleton.InspectionShared.RunScheduledChecks()
 		}
 	}()
-	// AI 运维哨兵（本地 0 Token 盯盘 -> 低级模型初筛 -> 高级模型深查）& 每日定时备份 & 服务器到期聚合提醒调度
+	// AI 运维哨兵（本地 0 Token 盯盘 -> 低级模型初筛 -> 高级模型深查）& 每日定时备份 & 自动续费备注滚存 & 服务器到期聚合提醒调度
 	if _, err := singleton.CronShared.AddFunc("@every 1m", func() {
+		singleton.RefreshAutoRenewalPublicNotes(time.Now())
 		if singleton.AIOpsShared != nil {
 			singleton.AIOpsShared.RunSentinelTick()
 		}

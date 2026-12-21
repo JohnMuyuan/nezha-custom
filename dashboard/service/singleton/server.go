@@ -80,7 +80,7 @@ func (s *ServerClass) HotSyncFromDB() {
 	present := make(map[uint64]struct{}, len(rows))
 	nextUUID := make(map[string]uint64, len(rows))
 	for i := range rows {
-		row := rows[i]
+		row := &rows[i]
 		present[row.ID] = struct{}{}
 		nextUUID[row.UUID] = row.ID
 		if existing, ok := s.list[row.ID]; ok && existing != nil {
@@ -283,6 +283,30 @@ func (c *ServerClass) Replace(s *model.Server) bool {
 		}
 	}
 	c.publish(s, "")
+	return true
+}
+
+// UpdatePublicNote atomically swaps a server's PublicNote via copy-on-write
+// without triggering DDNS or disrupting active gRPC streams, returning false
+// if the server was deleted or concurrently modified.
+func (c *ServerClass) UpdatePublicNote(id uint64, expectedOld, nextNote string) bool {
+	c.lockLifecycleWrite()
+	defer c.unlockLifecycleWrite()
+
+	current, ok := c.Get(id)
+	if !ok || current == nil || current.PublicNote != expectedOld {
+		return false
+	}
+	updated := current.RuntimeCopy(current.RuntimeSnapshot())
+	updated.PublicNote = nextNote
+	updated.UpdatedAt = time.Now()
+	updated.CopyFromRunningServer(current)
+
+	c.listMu.Lock()
+	c.list[updated.ID] = updated
+	c.listMu.Unlock()
+
+	c.sortList()
 	return true
 }
 

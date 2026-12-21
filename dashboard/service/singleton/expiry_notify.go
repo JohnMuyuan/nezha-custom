@@ -355,35 +355,19 @@ func parseFlexibleDate(raw string, loc *time.Location) (time.Time, bool) {
 }
 
 func advanceBillingCycle(base time.Time, cycleRaw string, now time.Time) time.Time {
-	lower := strings.ToLower(strings.TrimSpace(cycleRaw))
-	cur := base
-	switch {
-	case strings.Contains(lower, "day") || strings.Contains(lower, "天") || strings.Contains(lower, "日"):
-		for i := 0; i < 3650 && !cur.After(now); i++ {
-			cur = cur.AddDate(0, 0, 1)
+	_, nextEnd, advanced := advanceBillingCycleRange(base, cycleRaw, now)
+	if advanced {
+		return nextEnd
+	}
+	// Preserve fallback behavior for unrecognized cycles in read-only expiry preview.
+	loc := base.Location()
+	for k := 1; k <= 2400; k++ {
+		cand := makeClampedMonthDate(base.Year(), base.Month()+time.Month(k), base.Day(), base.Hour(), base.Minute(), base.Second(), loc)
+		if cand.After(now) {
+			return cand
 		}
-		return cur
-	case strings.Contains(lower, "week") || strings.Contains(lower, "周"):
-		for i := 0; i < 600 && !cur.After(now); i++ {
-			cur = cur.AddDate(0, 0, 7)
-		}
-		return cur
 	}
-	months := 1
-	switch {
-	case strings.Contains(lower, "年") || strings.Contains(lower, "year") || strings.Contains(lower, "yr") || strings.Contains(lower, "annual"):
-		months = 12
-	case strings.Contains(lower, "半年") || strings.Contains(lower, "half") || strings.Contains(lower, "semi"):
-		months = 6
-	case strings.Contains(lower, "季") || strings.Contains(lower, "quarter"):
-		months = 3
-	default:
-		months = 1
-	}
-	for i := 0; i < 240 && !cur.After(now); i++ {
-		cur = cur.AddDate(0, months, 0)
-	}
-	return cur
+	return base
 }
 
 func parseAlertDayThresholds(raw string) []int {

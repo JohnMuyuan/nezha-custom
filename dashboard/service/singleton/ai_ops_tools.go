@@ -148,25 +148,31 @@ func round1(v float64) float64 {
 }
 
 type aiServerBrief struct {
-	ID          uint64  `json:"id"`
-	Name        string  `json:"name"`
-	Online      bool    `json:"online"`
-	UDPOnly     bool    `json:"udp_only,omitempty"`
-	Country     string  `json:"country,omitempty"`
-	IPv4        string  `json:"ipv4,omitempty"`
-	Platform    string  `json:"platform,omitempty"`
-	CPUPct      float64 `json:"cpu_pct"`
-	MemPct      float64 `json:"mem_pct"`
-	MemUsedMB   uint64  `json:"mem_used_mb"`
-	MemTotalMB  uint64  `json:"mem_total_mb"`
-	DiskPct     float64 `json:"disk_pct"`
-	DiskUsedGB  float64 `json:"disk_used_gb"`
-	DiskTotalGB float64 `json:"disk_total_gb"`
-	Load1       float64 `json:"load1"`
-	TCPConns    uint64  `json:"tcp_conns"`
-	Procs       uint64  `json:"procs"`
-	UptimeHours float64 `json:"uptime_hours"`
-	Note        string  `json:"note,omitempty"`
+	ID            uint64  `json:"id"`
+	Name          string  `json:"name"`
+	Online        bool    `json:"online"`
+	UDPOnly       bool    `json:"udp_only,omitempty"`
+	Country       string  `json:"country,omitempty"`
+	IPv4          string  `json:"ipv4,omitempty"`
+	Platform      string  `json:"platform,omitempty"`
+	CPUPct        float64 `json:"cpu_pct"`
+	MemPct        float64 `json:"mem_pct"`
+	MemUsedMB     uint64  `json:"mem_used_mb"`
+	MemTotalMB    uint64  `json:"mem_total_mb"`
+	DiskPct       float64 `json:"disk_pct"`
+	DiskUsedGB    float64 `json:"disk_used_gb"`
+	DiskTotalGB   float64 `json:"disk_total_gb"`
+	Load1         float64 `json:"load1"`
+	TCPConns      uint64  `json:"tcp_conns"`
+	Procs         uint64  `json:"procs"`
+	UptimeHours   float64 `json:"uptime_hours"`
+	Note          string  `json:"note,omitempty"`
+	Vendor        string  `json:"vendor,omitempty"`
+	ExpiryDate    string  `json:"expiry_date,omitempty"`
+	RemainDays    *int    `json:"remain_days,omitempty"`
+	AutoRenewal   bool    `json:"auto_renewal,omitempty"`
+	BillingCycle  string  `json:"billing_cycle,omitempty"`
+	BillingAmount string  `json:"billing_amount,omitempty"`
 }
 
 const aiOpsOnlineWindow = 90 * time.Second
@@ -210,7 +216,7 @@ func buildServerBrief(s *model.Server, now time.Time) aiServerBrief {
 		uptimeH = round1(float64(snap.State.Uptime) / 3600.0)
 	}
 
-	return aiServerBrief{
+	brief := aiServerBrief{
 		ID:          s.ID,
 		Name:        s.Name,
 		Online:      online,
@@ -231,6 +237,18 @@ func buildServerBrief(s *model.Server, now time.Time) aiServerBrief {
 		UptimeHours: uptimeH,
 		Note:        strings.TrimSpace(s.Note),
 	}
+	if days, expDate, amt, cyc, vendor, autoRen, ok := ParseBillingExpiryDetail(s.PublicNote, now.In(currentLocation())); ok {
+		brief.Vendor = vendor
+		brief.ExpiryDate = expDate.Format("2006-01-02")
+		d := days
+		brief.RemainDays = &d
+		brief.AutoRenewal = autoRen
+		brief.BillingCycle = cyc
+		brief.BillingAmount = amt
+	} else if vendor != "" {
+		brief.Vendor = vendor
+	}
+	return brief
 }
 
 func buildAIOpsToolDefinitions(readOnly bool) []llmToolDef {
@@ -244,7 +262,7 @@ func buildAIOpsToolDefinitions(readOnly bool) []llmToolDef {
 			Type: "function",
 			Function: llmFunctionDef{
 				Name:        "list_servers",
-				Description: "获取哪吒探针纳管的服务器列表与实时资源指标（ID、名称、在线状态、国家地区、IP、CPU%、内存%、硬盘%、负载、连接数、进程数）。支持按关键词模糊筛选。",
+				Description: "获取哪吒探针纳管的服务器列表与实时资源指标（ID、名称、在线状态、国家地区、IP、CPU%、内存%、硬盘%、负载、连接数、进程数，以及含自动续费折算后的到期日期/剩余天数/厂商信息）。支持按关键词模糊筛选。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{

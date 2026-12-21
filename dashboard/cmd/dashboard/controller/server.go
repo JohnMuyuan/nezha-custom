@@ -97,6 +97,9 @@ func updateServer(c *gin.Context) (any, error) {
 	s.DisplayIndex = sf.DisplayIndex
 	s.Note = sf.Note
 	s.PublicNote = sf.PublicNote
+	if nextNote, changed := singleton.AdvanceAutoRenewalPublicNote(s.PublicNote, time.Now().In(singleton.CurrentLocation())); changed {
+		s.PublicNote = nextNote
+	}
 	s.HideForGuest = sf.HideForGuest
 	s.EnableDDNS = sf.EnableDDNS
 	s.DDNSProfiles = sf.DDNSProfiles
