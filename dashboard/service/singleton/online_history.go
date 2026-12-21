@@ -12,6 +12,24 @@ import (
 	"github.com/nezhahq/nezha/model"
 )
 
+const (
+	// startupBridgeGraceWindow allows servers that were online right before a
+	// Primary Dashboard restart/outage to seamlessly bridge their prior session
+	// as they reconnect or fail back from Standby.
+	startupBridgeGraceWindow = 5 * time.Minute
+	// startupBridgeMaxLocalGap bridges short Primary restarts/upgrades/drills
+	// automatically even when no Standby presence proof is available.
+	startupBridgeMaxLocalGap = 15 * time.Minute
+	// startupSweepGraceWindow prevents transient failback probes from prematurely
+	// closing a just-bridged session during the startup settling window.
+	startupSweepGraceWindow = 90 * time.Second
+)
+
+type startupBridgeAnchor struct {
+	sessionID uint64
+	endedAt   time.Time
+}
+
 // OnlineHistoryRecorder 维护每台服务器当前进行中的在线会话。会话的打开与
 // 关闭由 agent 状态流的建立/断开驱动（service/rpc），并由定时清扫兜底关闭
 // 失联（未正常断流）的会话；dashboard 重启时通过数据库中 Ongoing 会话恢复。
@@ -24,7 +42,13 @@ type OnlineHistoryRecorder struct {
 	// the maps additionally need dbMu, which is taken first.
 	mu       sync.Mutex
 	restored bool
+	bootAt   time.Time
 	open     map[uint64]*onlineSessionRuntime
+	// startupBridges tracks previously-ongoing sessions that restoreOngoingSessions
+	// closed because Primary was offline longer than OnlineActiveWindow. If the
+	// server returns within the startup grace window (or Standby confirms it stayed
+	// alive during Primary's outage), RecordOnline reopens the prior row seamlessly.
+	startupBridges map[uint64]startupBridgeAnchor
 	// closing 是关库失败后的待关闭状态：断线边界已被观察到，会话 ID 与
 	// 结束时间在此固定、不可被后续上报覆盖；重试只为旧会话完成持久化，
 	// 重连不得把它续接成活跃会话（同服务器可能同时有多条待关闭会话）。
@@ -42,6 +66,9 @@ type onlineSessionRuntime struct {
 	revision     uint64
 	// lastPersist 是 LastActiveAt 最近一次落库时间，用于节流写库。
 	lastPersist time.Time
+	// bridgedUntil extends SweepStale tolerance briefly after a startup bridge so
+	// an agent still settling its gRPC failback does not punch a 1s micro-gap.
+	bridgedUntil time.Time
 }
 
 type onlineSessionClosing struct {
@@ -54,7 +81,9 @@ var OnlineHistoryShared *OnlineHistoryRecorder
 
 func NewOnlineHistoryRecorder() *OnlineHistoryRecorder {
 	r := &OnlineHistoryRecorder{
+		bootAt:              time.Now().UTC(),
 		open:                make(map[uint64]*onlineSessionRuntime),
+		startupBridges:      make(map[uint64]startupBridgeAnchor),
 		closing:             make(map[uint64][]*onlineSessionClosing),
 		recoveryDisconnects: make(map[uint64]time.Time),
 		lastOpened:          make(map[uint64]time.Time),
@@ -103,6 +132,18 @@ func (r *OnlineHistoryRecorder) restoreOngoingSessions() bool {
 				// 被更新会话替代的行均不得被重连续接为活跃会话
 				r.closing[s.ServerID] = append(r.closing[s.ServerID],
 					&onlineSessionClosing{id: s.ID, end: end})
+			} else if !duplicate && !observedDisconnect {
+				// Record as a startup continuity bridge candidate: this server was online
+				// right before Primary stopped, so if it returns within the startup grace
+				// window (or Standby proves it stayed alive), RecordOnline will seamlessly
+				// reopen this session instead of punching a fake Primary-downtime hole.
+				if r.startupBridges == nil {
+					r.startupBridges = make(map[uint64]startupBridgeAnchor)
+				}
+				r.startupBridges[s.ServerID] = startupBridgeAnchor{
+					sessionID: s.ID,
+					endedAt:   end.UTC(),
+				}
 			}
 			continue
 		}
@@ -182,6 +223,12 @@ func (r *OnlineHistoryRecorder) RecordOnline(serverID uint64, at time.Time) {
 
 	// All ongoing rows are owned by open or closing after successful recovery.
 
+	// Attempt startup continuity bridge before opening a brand-new row so Primary
+	// restarts, upgrades, and Standby failback do not carve fake downtime holes.
+	if r.tryBridgeStartupSession(serverID, at) {
+		return
+	}
+
 	// The agent decides how often it reconnects; without this bound every
 	// reconnect inserts a row that is retained for the whole statistics window.
 	// A clock stepped backwards must not keep the server offline.
@@ -232,6 +279,109 @@ func (r *OnlineHistoryRecorder) persistLastActive(rt *onlineSessionRuntime, at t
 	// Only committed writes advance the throttle; failures retry on the next report.
 	r.mu.Lock()
 	rt.lastPersist = at
+	r.mu.Unlock()
+}
+
+// tryBridgeStartupSession reopens a previously-ongoing session that was closed at
+// startup when the server returns within the startup grace window (for short Primary
+// restarts/drills) OR when Standby presence confirms the server stayed alive during
+// a longer Primary outage. Caller holds dbMu, not mu.
+func (r *OnlineHistoryRecorder) tryBridgeStartupSession(serverID uint64, at time.Time) bool {
+	if DB == nil {
+		return false
+	}
+	r.mu.Lock()
+	anchor, ok := r.startupBridges[serverID]
+	bootAt := r.bootAt
+	r.mu.Unlock()
+	if !ok || anchor.sessionID == 0 {
+		return false
+	}
+	if at.Before(anchor.endedAt) {
+		r.mu.Lock()
+		delete(r.startupBridges, serverID)
+		r.mu.Unlock()
+		return false
+	}
+
+	withinShortRestart := !bootAt.IsZero() &&
+		at.Sub(bootAt) <= startupBridgeGraceWindow &&
+		at.Sub(anchor.endedAt) <= startupBridgeMaxLocalGap
+	standbyProven := HAStandbyShared != nil && HAStandbyShared.WasAliveOnStandby(serverID, anchor.endedAt, at)
+
+	if !withinShortRestart && !standbyProven {
+		if !bootAt.IsZero() && at.Sub(bootAt) > startupBridgeGraceWindow {
+			r.mu.Lock()
+			delete(r.startupBridges, serverID)
+			r.mu.Unlock()
+		}
+		return false
+	}
+
+	if err := DB.Model(&model.OnlineSession{}).Where("id = ?", anchor.sessionID).Updates(map[string]any{
+		"ongoing":        true,
+		"ended_at":       time.Time{},
+		"last_active_at": at.UTC(),
+	}).Error; err != nil {
+		log.Printf("NEZHA>> Failed to bridge startup online session %d for server %d: %v", anchor.sessionID, serverID, err)
+		return false
+	}
+
+	r.lastOpened[serverID] = at
+	r.mu.Lock()
+	delete(r.startupBridges, serverID)
+	r.open[serverID] = &onlineSessionRuntime{
+		id:           anchor.sessionID,
+		lastPersist:  at,
+		lastObserved: at,
+		bridgedUntil: bootAt.Add(startupBridgeGraceWindow),
+	}
+	r.mu.Unlock()
+	return true
+}
+
+// Flush persists the latest observed timestamp of every open session to SQLite
+// during graceful Dashboard shutdown so restarts never lose up to 30s of tail uptime.
+func (r *OnlineHistoryRecorder) Flush() {
+	if r == nil || DB == nil || IsStandbyMode() {
+		return
+	}
+	r.dbMu.Lock()
+	defer r.dbMu.Unlock()
+
+	r.mu.Lock()
+	type flushItem struct {
+		serverID uint64
+		rt       onlineSessionRuntime
+	}
+	snapshot := make([]flushItem, 0, len(r.open))
+	for sid, rt := range r.open {
+		if rt != nil && rt.lastObserved.After(rt.lastPersist) {
+			snapshot = append(snapshot, flushItem{serverID: sid, rt: *rt})
+		}
+	}
+	r.mu.Unlock()
+	if len(snapshot) == 0 {
+		return
+	}
+
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		for _, item := range snapshot {
+			if err := tx.Model(&model.OnlineSession{}).Where("id = ?", item.rt.id).Update("last_active_at", item.rt.lastObserved.UTC()).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("NEZHA>> Failed to flush online sessions on shutdown: %v", err)
+		return
+	}
+	r.mu.Lock()
+	for _, item := range snapshot {
+		if cur := r.open[item.serverID]; cur != nil && cur.id == item.rt.id && item.rt.lastObserved.After(cur.lastPersist) {
+			cur.lastPersist = item.rt.lastObserved
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -405,7 +555,11 @@ func (r *OnlineHistoryRecorder) staleLocked(id uint64, candidate onlineSessionRu
 	if lastActive.Before(rt.lastObserved) {
 		lastActive = rt.lastObserved
 	}
-	if (!ok || lastActive.Before(now.Add(-model.OnlineActiveWindow))) && rt.lastObserved.Before(now.Add(-model.OnlineActiveWindow)) {
+	window := model.OnlineActiveWindow
+	if !rt.bridgedUntil.IsZero() && now.Before(rt.bridgedUntil) {
+		window = startupSweepGraceWindow
+	}
+	if (!ok || lastActive.Before(now.Add(-window))) && rt.lastObserved.Before(now.Add(-window)) {
 		return rt, lastActive
 	}
 	return nil, time.Time{}

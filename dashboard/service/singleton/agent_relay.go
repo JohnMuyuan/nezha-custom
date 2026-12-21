@@ -860,12 +860,9 @@ func (ar *AgentRelayClass) BuildFailoverPoolForServer(serverID uint64, primaryEn
 		out = append(out, spec)
 	}
 
-	// If primary is a relay (not direct), keep direct master first in fallback order
-	if !strings.EqualFold(strings.TrimSpace(primaryEndpoint), strings.TrimSpace(directAddr)) {
-		add(haFallbackSpec{Server: directAddr, TLS: directTLS})
-	}
-
-	// Append all enabled & active relay nodes (excluding this server itself)
+	// Append all enabled & active relay nodes FIRST (excluding this server itself)
+	// so relay-routed nodes (e.g. Mainland China servers whose direct route to Primary
+	// is lossy/blackholed) try other healthy relays before falling back to direct master.
 	if DB != nil {
 		var nodes []model.AgentRelayNode
 		if err := DB.Where("enabled = ? AND status = ?", true, model.RelayNodeStatusActive).Order("id ASC").Find(&nodes).Error; err == nil {
@@ -883,6 +880,11 @@ func (ar *AgentRelayClass) BuildFailoverPoolForServer(serverID uint64, primaryEn
 				})
 			}
 		}
+	}
+
+	// If primary is a relay (not direct), keep direct master as secondary fallback after other relays
+	if !strings.EqualFold(strings.TrimSpace(primaryEndpoint), strings.TrimSpace(directAddr)) {
+		add(haFallbackSpec{Server: directAddr, TLS: directTLS})
 	}
 
 	// Append Standby emergency dashboard last so relays are tried before failing over to Standby

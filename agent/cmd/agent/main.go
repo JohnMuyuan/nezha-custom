@@ -421,6 +421,9 @@ func run() {
 		selector.recordSessionEnded(shutdownCause, reloaded)
 		if reloaded || errors.Is(shutdownCause, errPrimaryRecovered) {
 			nextWait = 0
+		} else if len(candidates) > 1 {
+			// When failover relays/standby are configured, retry promptly on stream drop.
+			nextWait = failoverFastRetryDelay
 		}
 		reconnectSession(shutdownCause, nextWait)
 	}

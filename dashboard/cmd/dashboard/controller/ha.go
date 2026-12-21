@@ -63,6 +63,26 @@ func receiveStandbySync(c *gin.Context) {
 	})
 }
 
+// GET /api/v1/ha/standby-presence — HMAC-authenticated Standby -> Primary presence telemetry.
+func serveStandbyPresence(c *gin.Context) {
+	if singleton.HAStandbyShared == nil {
+		c.JSON(http.StatusServiceUnavailable, model.CommonResponse[any]{Success: false, Error: "HA 服务未初始化"})
+		return
+	}
+	if err := singleton.HAStandbyShared.VerifySyncSignature(
+		c.GetHeader("X-Nezha-HA-Timestamp"),
+		c.GetHeader("X-Nezha-HA-Signature"),
+		nil,
+	); err != nil {
+		c.JSON(http.StatusUnauthorized, model.CommonResponse[any]{Success: false, Error: err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, model.CommonResponse[model.HAStandbyPresenceResponse]{
+		Success: true,
+		Data:    singleton.HAStandbyShared.BuildStandbyPresence(),
+	})
+}
+
 // GET /api/v1/ha/status
 func getHAStatus(_ *gin.Context) (model.HAStatusView, error) {
 	if singleton.HAStandbyShared == nil {

@@ -90,6 +90,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	api := r.Group("api/v1", restRequestBodyLimitMiddleware(restAPIRequestMaxBodyBytes))
 	api.GET("/health", getHAHealth)
 	api.POST("/ha/standby-sync", receiveStandbySync)
+	api.GET("/ha/standby-presence", serveStandbyPresence)
 	api.POST("/login", authMiddleware.LoginHandler)
 	api.GET("/auth/policy", commonHandler(getAuthPolicy))
 	api.POST("/passkey/login/begin", commonHandler(passkeyLoginBegin))

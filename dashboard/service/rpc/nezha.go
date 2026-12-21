@@ -488,6 +488,9 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 			if singleton.OnlineHistoryShared != nil {
 				singleton.OnlineHistoryShared.RecordOnline(clientID, lastActive)
 			}
+			if singleton.IsStandbyMode() && singleton.HAStandbyShared != nil {
+				singleton.HAStandbyShared.RecordStandbyPresence(clientID, lastActive)
+			}
 			if singleton.HAWitnessShared != nil {
 				singleton.HAWitnessShared.RecordServerAlive(server)
 			}

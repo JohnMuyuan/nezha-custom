@@ -39,9 +39,9 @@ func loadConnectionConfigTuple() connectionConfigTuple {
 
 const (
 	fallbackPrimaryFailureThreshold = 2
-	failoverFastRetryDelay          = 3 * time.Second
-	primaryProbeInterval            = 30 * time.Second
-	primaryProbeTimeout             = 8 * time.Second
+	failoverFastRetryDelay          = 2 * time.Second
+	primaryProbeInterval            = 12 * time.Second
+	primaryProbeTimeout             = 6 * time.Second
 	primaryProbeSuccessThreshold    = 2
 )
 
@@ -183,7 +183,8 @@ func (f *failoverSelector) recordConnectFailure(candidates []failoverCandidate) 
 			f.primaryFailures = 0
 			return true
 		}
-		return false
+		// Retry primary promptly when backup relays/standby exist so failover takes ~15s instead of ~40s.
+		return true
 	}
 	f.candidateIndex++
 	if f.candidateIndex >= len(candidates) {

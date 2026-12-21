@@ -386,9 +386,9 @@ func TestBuildFailoverPoolOrderAndExclusion(t *testing.T) {
 	if len(relayPool) != 2 || relayPool[0].Server != "154.83.87.50:20070" || relayPool[1].Server != "bak.nzzz.yp.fyi:20070" {
 		t.Fatalf("unexpected pool for relay #22: %+v", relayPool)
 	}
-	// Server #37 routed via Relay #22 gets Direct -> Relay #10 -> Standby
+	// Server #37 routed via Relay #22 gets other active relays (Relay #10) FIRST -> Direct -> Standby
 	routedPool := ar.BuildFailoverPoolForServer(37, "104.224.155.214:20070")
-	if len(routedPool) != 3 || routedPool[0].Server != "nzzz.yp.fyi:20070" || routedPool[1].Server != "154.83.87.50:20070" || routedPool[2].Server != "bak.nzzz.yp.fyi:20070" {
+	if len(routedPool) != 3 || routedPool[0].Server != "154.83.87.50:20070" || routedPool[1].Server != "nzzz.yp.fyi:20070" || routedPool[2].Server != "bak.nzzz.yp.fyi:20070" {
 		t.Fatalf("unexpected pool for routed server #37: %+v", routedPool)
 	}
 }

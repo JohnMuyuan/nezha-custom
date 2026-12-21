@@ -278,3 +278,16 @@ type HAFallbackPushResult struct {
 	RelayAddrs  []string             `json:"relay_addrs,omitempty"`
 	Items       []HAFallbackPushItem `json:"items"`
 }
+
+// HAStandbyPresenceEntry records when a server was actively reporting to Standby
+// so Primary can seamlessly bridge OnlineSession continuity after an outage.
+type HAStandbyPresenceEntry struct {
+	ServerID  uint64    `json:"server_id"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+}
+
+type HAStandbyPresenceResponse struct {
+	GeneratedAt time.Time                         `json:"generated_at"`
+	Entries     map[uint64]HAStandbyPresenceEntry `json:"entries"`
+}

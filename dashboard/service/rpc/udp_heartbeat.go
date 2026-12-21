@@ -207,6 +207,9 @@ func StartUDPHeartbeatServer(ctx context.Context, addr string) error {
 				continue
 			}
 			server.RecordUDPHeartbeat(now)
+			if singleton.IsStandbyMode() && singleton.HAStandbyShared != nil {
+				singleton.HAStandbyShared.RecordStandbyPresence(serverID, now)
+			}
 			if singleton.OnlineHistoryShared != nil && !server.RuntimeSnapshot().Reporting && tracker.shouldRecordOnline(serverID, now) {
 				singleton.OnlineHistoryShared.RecordOnline(serverID, now)
 			}

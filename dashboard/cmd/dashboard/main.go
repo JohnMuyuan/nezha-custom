@@ -332,6 +332,9 @@ func main() {
 		log.Println("NEZHA>> Graceful::START")
 		rpc.CloseReceiptGate()
 		singleton.RecordTransferHourlyUsage()
+		if singleton.OnlineHistoryShared != nil {
+			singleton.OnlineHistoryShared.Flush()
+		}
 		singleton.ServerSnapshotShared.Flush(true)
 		singleton.CloseTSDB()
 		log.Println("NEZHA>> Graceful::END")

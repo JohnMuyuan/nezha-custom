@@ -57,15 +57,20 @@ func TestFailoverSelectorLadderAndRecovery(t *testing.T) {
 	}
 	var sel failoverSelector
 
-	// Primary stays active on first failure
+	// Primary stays active on first failure, using fast retry when backups exist
 	if c := sel.selectCandidate(candidates); c.Tuple.Server != "primary:20070" {
 		t.Fatalf("initial = %s", c.Tuple.Server)
 	}
-	if fast := sel.recordConnectFailure(candidates); fast {
-		t.Fatal("first primary failure should not fast-switch")
+	if fast := sel.recordConnectFailure(candidates); !fast {
+		t.Fatal("first primary failure should use fast retry when backup candidates exist")
 	}
 	if c := sel.selectCandidate(candidates); c.Tuple.Server != "primary:20070" {
 		t.Fatalf("after 1 primary failure = %s, want primary", c.Tuple.Server)
+	}
+	// Single-endpoint setup (no backups) keeps normal backoff delay
+	var singleSel failoverSelector
+	if fast := singleSel.recordConnectFailure(candidates[:1]); fast {
+		t.Fatal("single-endpoint setup without backups must not fast-retry")
 	}
 
 	// Second primary failure switches immediately to Relay US

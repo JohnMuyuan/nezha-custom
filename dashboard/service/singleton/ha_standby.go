@@ -58,6 +58,12 @@ type HAStandbyClass struct {
 	// Synced Telegram creds persisted on Standby for independent alerting
 	syncedTelegram *model.HASyncTelegram
 
+	// Standby live presence (recorded on Standby, fetched by Primary after boot
+	// so Primary can bridge Uptime seamlessly even after a multi-hour outage).
+	presenceMu      sync.RWMutex
+	standbyPresence map[uint64]model.HAStandbyPresenceEntry
+	fetchedPresence map[uint64]model.HAStandbyPresenceEntry
+
 	httpClient *http.Client
 	notifyFn   func(text string) bool
 	nowFn      func() time.Time
@@ -65,10 +71,12 @@ type HAStandbyClass struct {
 
 func NewHAStandbyClass() *HAStandbyClass {
 	s := &HAStandbyClass{
-		watchdogState: model.HAWatchdogStateIdle,
-		httpClient:    &http.Client{Timeout: 15 * time.Second},
-		notifyFn:      sendHATelegramText,
-		nowFn:         time.Now,
+		watchdogState:   model.HAWatchdogStateIdle,
+		standbyPresence: make(map[uint64]model.HAStandbyPresenceEntry),
+		fetchedPresence: make(map[uint64]model.HAStandbyPresenceEntry),
+		httpClient:      &http.Client{Timeout: 15 * time.Second},
+		notifyFn:        sendHATelegramText,
+		nowFn:           time.Now,
 	}
 	if IsStandbyMode() {
 		s.loadSyncedTelegramFromDisk()
@@ -144,6 +152,26 @@ func (s *HAStandbyClass) Start(ctx context.Context) {
 }
 
 func (s *HAStandbyClass) runPrimarySyncLoop(ctx context.Context) {
+	// Fetch Standby live presence shortly after Primary boot (and once more mid-failback)
+	// so OnlineHistoryRecorder can seamlessly bridge Uptime for servers that stayed alive on Standby.
+	go func() {
+		for _, delay := range []time.Duration{2 * time.Second, 35 * time.Second} {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			if !s.isSyncConfigured() {
+				continue
+			}
+			fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if err := s.FetchStandbyPresence(fetchCtx); err != nil {
+				log.Printf("NEZHA>> HA standby presence fetch skipped: %v", err)
+			}
+			cancel()
+		}
+	}()
+
 	select {
 	case <-ctx.Done():
 		return
@@ -277,8 +305,150 @@ func (s *HAStandbyClass) CheckPrimaryOnce(ctx context.Context) {
 	s.mu.Unlock()
 
 	if alertMsg != "" && s.notifyFn != nil {
+		log.Printf("NEZHA>> HA standby watchdog alerting Telegram (state=%s fails=%d online=%d/%d)", s.watchdogState, s.primaryConsecutiveFails, onlineCount, totalCount)
 		go s.notifyFn(alertMsg)
 	}
+}
+
+// RecordStandbyPresence notes in RAM that a server reported to Standby at `at`.
+// Used only on Standby nodes; zero disk writes.
+func (s *HAStandbyClass) RecordStandbyPresence(serverID uint64, at time.Time) {
+	if s == nil || serverID == 0 || !IsStandbyMode() {
+		return
+	}
+	at = at.UTC()
+	s.presenceMu.Lock()
+	if s.standbyPresence == nil {
+		s.standbyPresence = make(map[uint64]model.HAStandbyPresenceEntry)
+	}
+	entry, ok := s.standbyPresence[serverID]
+	if !ok || at.Sub(entry.LastSeen) > 30*time.Minute {
+		entry = model.HAStandbyPresenceEntry{
+			ServerID:  serverID,
+			FirstSeen: at,
+			LastSeen:  at,
+		}
+	} else {
+		if entry.FirstSeen.IsZero() || at.Before(entry.FirstSeen) {
+			entry.FirstSeen = at
+		}
+		if at.After(entry.LastSeen) {
+			entry.LastSeen = at
+		}
+	}
+	s.standbyPresence[serverID] = entry
+	s.presenceMu.Unlock()
+}
+
+// BuildStandbyPresence exports recent (<24h) server presence recorded on Standby.
+func (s *HAStandbyClass) BuildStandbyPresence() model.HAStandbyPresenceResponse {
+	now := s.now().UTC()
+	cutoff := now.Add(-24 * time.Hour)
+	out := make(map[uint64]model.HAStandbyPresenceEntry)
+	if s != nil {
+		s.presenceMu.RLock()
+		for id, entry := range s.standbyPresence {
+			if !entry.LastSeen.Before(cutoff) {
+				out[id] = entry
+			}
+		}
+		s.presenceMu.RUnlock()
+	}
+	return model.HAStandbyPresenceResponse{
+		GeneratedAt: now,
+		Entries:     out,
+	}
+}
+
+// FetchStandbyPresence pulls signed server presence telemetry from Standby onto Primary.
+func (s *HAStandbyClass) FetchStandbyPresence(ctx context.Context) error {
+	if s == nil || Conf == nil || IsStandbyMode() {
+		return nil
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(Conf.HA.StandbySyncURL), "/")
+	token := strings.TrimSpace(Conf.HA.StandbySyncToken)
+	if baseURL == "" || len(token) < haSyncMinTokenLen {
+		return nil
+	}
+	ts := s.now().Unix()
+	sig := SignHASyncBody(token, ts, nil)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/ha/standby-presence", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(haHeaderTimestamp, strconv.FormatInt(ts, 10))
+	req.Header.Set(haHeaderSignature, sig)
+
+	client := s.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Success bool                            `json:"success"`
+		Data    model.HAStandbyPresenceResponse `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return err
+	}
+	if !parsed.Success || len(parsed.Data.Entries) == 0 {
+		return nil
+	}
+	s.presenceMu.Lock()
+	if s.fetchedPresence == nil {
+		s.fetchedPresence = make(map[uint64]model.HAStandbyPresenceEntry, len(parsed.Data.Entries))
+	}
+	for id, entry := range parsed.Data.Entries {
+		if prev, ok := s.fetchedPresence[id]; ok {
+			if !prev.FirstSeen.IsZero() && prev.FirstSeen.Before(entry.FirstSeen) {
+				entry.FirstSeen = prev.FirstSeen
+			}
+			if prev.LastSeen.After(entry.LastSeen) {
+				entry.LastSeen = prev.LastSeen
+			}
+		}
+		s.fetchedPresence[id] = entry
+	}
+	s.presenceMu.Unlock()
+	log.Printf("NEZHA>> HA fetched Standby presence for %d server(s) to preserve Uptime continuity", len(parsed.Data.Entries))
+	return nil
+}
+
+// WasAliveOnStandby reports whether Standby observed serverID alive across Primary's
+// downtime gap [from, to], allowing Primary to bridge its OnlineSession seamlessly.
+func (s *HAStandbyClass) WasAliveOnStandby(serverID uint64, from, to time.Time) bool {
+	if s == nil || serverID == 0 {
+		return false
+	}
+	from = from.UTC()
+	to = to.UTC()
+	s.presenceMu.RLock()
+	entry, ok := s.fetchedPresence[serverID]
+	s.presenceMu.RUnlock()
+	if !ok || entry.LastSeen.IsZero() {
+		return false
+	}
+	// Server must have reached Standby within 4m of Primary going down (covers failover ladder)
+	// and remained alive on Standby until within 5m of returning to Primary (covers failback).
+	if entry.FirstSeen.After(from.Add(4 * time.Minute)) {
+		return false
+	}
+	if entry.LastSeen.Before(from.Add(-90 * time.Second)) {
+		return false
+	}
+	if to.Sub(entry.LastSeen) > 5*time.Minute {
+		return false
+	}
+	return true
 }
 
 func (s *HAStandbyClass) isSyncConfigured() bool {
