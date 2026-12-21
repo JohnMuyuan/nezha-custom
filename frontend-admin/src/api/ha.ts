@@ -1,5 +1,27 @@
 import { FetcherMethod, fetcher } from "./api"
 
+export interface HAWitnessProbeDetail {
+    witness_id: number
+    witness_name: string
+    witness_country?: string
+    reachable: boolean
+    delay_ms?: number
+    error?: string
+}
+
+export interface HAWitnessRecordView {
+    server_id: number
+    server_name: string
+    target_ip: string
+    status: "probing" | "alive_protected" | "confirmed_offline"
+    reachable_count: number
+    total_probers: number
+    summary?: string
+    disconnected_at: string
+    verified_at?: string
+    details?: HAWitnessProbeDetail[]
+}
+
 export interface HAConfigView {
     standby_mode: boolean
     disable_self_check: boolean
@@ -19,6 +41,11 @@ export interface HAConfigView {
     primary_fail_threshold: number
     standby_public_url: string
     passkey_rp_id: string
+    disable_cross_witness: boolean
+    witness_server_ids?: number[]
+    witness_min_reachable: number
+    witness_max_probers: number
+    witness_probe_timeout_sec: number
 }
 
 export interface HAStatusView {
@@ -45,6 +72,9 @@ export interface HAStatusView {
     primary_consecutive_fails: number
     primary_last_check_at?: string
     primary_last_error?: string
+    witness_enabled: boolean
+    witness_protected_count: number
+    witness_records?: HAWitnessRecordView[]
 }
 
 export interface HAConfigForm {
@@ -60,6 +90,11 @@ export interface HAConfigForm {
     standby_agent_tls?: boolean
     standby_agent_insecure_tls?: boolean
     passkey_rp_id?: string
+    disable_cross_witness?: boolean
+    witness_server_ids?: number[]
+    witness_min_reachable?: number
+    witness_max_probers?: number
+    witness_probe_timeout_sec?: number
 }
 
 export interface HAStandbyBootstrapGuide {
@@ -114,4 +149,8 @@ export function pushHAFallbackPool(serverIds?: number[]): Promise<HAFallbackPush
 
 export function getStandbyBootstrapGuide(): Promise<HAStandbyBootstrapGuide> {
     return fetcher<HAStandbyBootstrapGuide>(FetcherMethod.GET, "/api/v1/ha/standby-bootstrap")
+}
+
+export function testHAWitnessServer(serverId: number): Promise<HAWitnessRecordView> {
+    return fetcher<HAWitnessRecordView>(FetcherMethod.POST, `/api/v1/ha/witness-test/${serverId}`)
 }

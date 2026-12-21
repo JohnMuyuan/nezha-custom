@@ -303,6 +303,7 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	haGroup.POST("/self-check", adminHandler(triggerHASelfCheckNow))
 	haGroup.POST("/push-fallbacks", adminHandler(pushHAFallbackPool))
 	haGroup.GET("/standby-bootstrap", adminHandler(getStandbyBootstrapGuide))
+	haGroup.POST("/witness-test/:server_id", adminHandler(testHAWitnessServer))
 
 	registerFrontendRoutes(auth)
 

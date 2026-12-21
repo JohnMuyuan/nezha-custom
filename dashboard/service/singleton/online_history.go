@@ -254,6 +254,18 @@ func (r *OnlineHistoryRecorder) RecordOffline(serverID uint64, at time.Time) {
 	if HAGuardShared != nil && HAGuardShared.ProtectsOnlineHistory() {
 		return
 	}
+	if HAWitnessShared != nil && HAWitnessShared.ProtectsOnlineHistory(serverID) {
+		return
+	}
+	r.RecordOfflineConfirmed(serverID, at)
+}
+
+// RecordOfflineConfirmed closes an ongoing online session unconditionally once
+// cross-witness arbitration confirms the server is genuinely unreachable.
+func (r *OnlineHistoryRecorder) RecordOfflineConfirmed(serverID uint64, at time.Time) {
+	if IsStandbyMode() {
+		return
+	}
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
 	// Disconnect may be the first event after startup storage recovers.
@@ -297,6 +309,31 @@ func (r *OnlineHistoryRecorder) closeSession(serverID uint64, rt *onlineSessionR
 	}
 }
 
+// KeepAliveByWitness extends an already-open online session when independent
+// cross-region witnesses confirm the host is reachable despite an agent drop.
+func (r *OnlineHistoryRecorder) KeepAliveByWitness(serverID uint64, at time.Time) {
+	if r == nil || IsStandbyMode() {
+		return
+	}
+	at = at.UTC()
+	r.mu.Lock()
+	rt := r.open[serverID]
+	if rt == nil {
+		r.mu.Unlock()
+		return
+	}
+	if at.After(rt.lastObserved) {
+		rt.lastObserved = at
+		rt.revision++
+	}
+	needPersist := at.Sub(rt.lastPersist) >= model.OnlineActiveWindow && r.dbMu.TryLock()
+	r.mu.Unlock()
+	if needPersist {
+		defer r.dbMu.Unlock()
+		r.persistLastActive(rt, at)
+	}
+}
+
 // SweepStale 关闭超过在线窗口仍无状态上报的进行中会话。lastActiveFn 返回
 // 服务器的运行时最后活跃时间与是否存在。
 func (r *OnlineHistoryRecorder) SweepStale(now time.Time, lastActiveFn func(serverID uint64) (time.Time, bool)) {
@@ -331,6 +368,9 @@ func (r *OnlineHistoryRecorder) SweepStale(now time.Time, lastActiveFn func(serv
 	}
 	r.dbMu.Unlock()
 	for id, candidate := range candidates {
+		if HAWitnessShared != nil && HAWitnessShared.ProtectsOnlineHistory(id) {
+			continue
+		}
 		lastActive, ok := lastActiveFn(id)
 		// Most sessions are alive: find that out without queueing behind the
 		// writes of other servers, and take dbMu only to close a session.

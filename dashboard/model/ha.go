@@ -28,6 +28,13 @@ type HAConf struct {
 	PrimaryFailThreshold    int    `koanf:"primary_fail_threshold" json:"primary_fail_threshold,omitempty"`
 	StandbyPublicURL        string `koanf:"standby_public_url" json:"standby_public_url,omitempty"`
 	PasskeyRPID             string `koanf:"passkey_rp_id" json:"passkey_rp_id,omitempty"`
+
+	// --- Single-server multi-peer cross-witness arbitration ---
+	DisableCrossWitness    bool     `koanf:"disable_cross_witness" json:"disable_cross_witness,omitempty"`
+	WitnessServerIDs       []uint64 `koanf:"witness_server_ids" json:"witness_server_ids,omitempty"`
+	WitnessMinReachable    int      `koanf:"witness_min_reachable" json:"witness_min_reachable,omitempty"`
+	WitnessMaxProbers      int      `koanf:"witness_max_probers" json:"witness_max_probers,omitempty"`
+	WitnessProbeTimeoutSec int      `koanf:"witness_probe_timeout_sec" json:"witness_probe_timeout_sec,omitempty"`
 }
 
 const (
@@ -38,7 +45,33 @@ const (
 	HAWatchdogStateIdle       = "idle"
 	HAWatchdogStateHealthy    = "healthy"
 	HAWatchdogStatePrimaryOut = "primary_down"
+
+	HAWitnessStatusProbing          = "probing"
+	HAWitnessStatusAliveProtected   = "alive_protected"
+	HAWitnessStatusConfirmedOffline = "confirmed_offline"
 )
+
+type HAWitnessProbeDetail struct {
+	WitnessID      uint64  `json:"witness_id"`
+	WitnessName    string  `json:"witness_name"`
+	WitnessCountry string  `json:"witness_country,omitempty"`
+	Reachable      bool    `json:"reachable"`
+	DelayMS        float64 `json:"delay_ms,omitempty"`
+	Error          string  `json:"error,omitempty"`
+}
+
+type HAWitnessRecordView struct {
+	ServerID       uint64                 `json:"server_id"`
+	ServerName     string                 `json:"server_name"`
+	TargetIP       string                 `json:"target_ip"`
+	Status         string                 `json:"status"` // probing | alive_protected | confirmed_offline
+	ReachableCount int                    `json:"reachable_count"`
+	TotalProbers   int                    `json:"total_probers"`
+	Summary        string                 `json:"summary,omitempty"`
+	DisconnectedAt time.Time              `json:"disconnected_at"`
+	VerifiedAt     *time.Time             `json:"verified_at,omitempty"`
+	Details        []HAWitnessProbeDetail `json:"details,omitempty"`
+}
 
 type HAHealthResponse struct {
 	Status        string `json:"status"`
@@ -81,6 +114,11 @@ type HAStatusView struct {
 	PrimaryConsecutiveFails int        `json:"primary_consecutive_fails"`
 	PrimaryLastCheckAt      *time.Time `json:"primary_last_check_at,omitempty"`
 	PrimaryLastError        string     `json:"primary_last_error,omitempty"`
+
+	// Single-server multi-peer cross-witness status
+	WitnessEnabled        bool                  `json:"witness_enabled"`
+	WitnessProtectedCount int                   `json:"witness_protected_count"`
+	WitnessRecords        []HAWitnessRecordView `json:"witness_records,omitempty"`
 }
 
 type HAConfigView struct {
@@ -102,6 +140,11 @@ type HAConfigView struct {
 	PrimaryFailThreshold    int      `json:"primary_fail_threshold"`
 	StandbyPublicURL        string   `json:"standby_public_url"`
 	PasskeyRPID             string   `json:"passkey_rp_id"`
+	DisableCrossWitness     bool     `json:"disable_cross_witness"`
+	WitnessServerIDs        []uint64 `json:"witness_server_ids"`
+	WitnessMinReachable     int      `json:"witness_min_reachable"`
+	WitnessMaxProbers       int      `json:"witness_max_probers"`
+	WitnessProbeTimeoutSec  int      `json:"witness_probe_timeout_sec"`
 }
 
 type HAConfigForm struct {
@@ -117,6 +160,11 @@ type HAConfigForm struct {
 	StandbyAgentTLS        *bool    `json:"standby_agent_tls,omitempty"`
 	StandbyAgentInsecure   *bool    `json:"standby_agent_insecure_tls,omitempty"`
 	PasskeyRPID            *string  `json:"passkey_rp_id,omitempty"`
+	DisableCrossWitness    *bool    `json:"disable_cross_witness,omitempty"`
+	WitnessServerIDs       []uint64 `json:"witness_server_ids,omitempty"`
+	WitnessMinReachable    *int     `json:"witness_min_reachable,omitempty"`
+	WitnessMaxProbers      *int     `json:"witness_max_probers,omitempty"`
+	WitnessProbeTimeoutSec *int     `json:"witness_probe_timeout_sec,omitempty"`
 }
 
 type HASyncTelegram struct {

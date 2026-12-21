@@ -74,6 +74,7 @@ func LoadSingleton(bus chan<- *model.Service) (err error) {
 	AgentRelayShared = NewAgentRelayClass()
 	HAGuardShared = NewHAGuard()
 	HAStandbyShared = NewHAStandbyClass()
+	HAWitnessShared = NewHAWitnessClass()
 	// 最后初始化 ServiceSentinel
 	ServiceSentinelShared, err = NewServiceSentinel(bus)
 	return

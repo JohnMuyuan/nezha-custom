@@ -341,6 +341,9 @@ func (s *NezhaHandler) RequestTask(stream pb.NezhaService_RequestTaskServer) err
 				deliverMCPResultFromReporter(result, clientID)
 				continue
 			}
+			if singleton.HAWitnessShared != nil && singleton.HAWitnessShared.HandleProbeResult(clientID, result) {
+				continue
+			}
 			if model.IsServiceSentinelNeeded(result.GetType()) {
 				singleton.ServiceSentinelShared.Dispatch(singleton.ReportData{
 					Data:     result,
@@ -373,6 +376,9 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 						cc = server.GeoIP.CountryCode
 					}
 					singleton.HAGuardShared.RecordServerDisconnect(clientID, cc, now)
+				}
+				if singleton.HAWitnessShared != nil {
+					singleton.HAWitnessShared.BeginArbitration(server, now)
 				}
 				if singleton.OnlineHistoryShared != nil {
 					singleton.OnlineHistoryShared.RecordOffline(clientID, now)
@@ -481,6 +487,9 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 			}
 			if singleton.OnlineHistoryShared != nil {
 				singleton.OnlineHistoryShared.RecordOnline(clientID, lastActive)
+			}
+			if singleton.HAWitnessShared != nil {
+				singleton.HAWitnessShared.RecordServerAlive(server)
 			}
 			return nil
 		})

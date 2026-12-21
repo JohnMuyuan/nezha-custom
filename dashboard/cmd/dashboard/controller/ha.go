@@ -124,3 +124,15 @@ func getStandbyBootstrapGuide(_ *gin.Context) (model.HAStandbyBootstrapGuide, er
 	}
 	return singleton.HAStandbyShared.BuildStandbyBootstrapGuide()
 }
+
+// POST /api/v1/ha/witness-test/:server_id
+func testHAWitnessServer(c *gin.Context) (model.HAWitnessRecordView, error) {
+	if singleton.HAWitnessShared == nil {
+		return model.HAWitnessRecordView{}, errors.New("交叉见证服务尚未初始化")
+	}
+	serverID, err := parseRelayUintParam(c, "server_id")
+	if err != nil {
+		return model.HAWitnessRecordView{}, err
+	}
+	return singleton.HAWitnessShared.TestServerNow(c.Request.Context(), serverID)
+}

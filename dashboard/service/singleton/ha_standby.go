@@ -752,6 +752,7 @@ func (s *HAStandbyClass) BuildStatusView() model.HAStatusView {
 		mode = "standby"
 	}
 	minCount, minPct, graceDur := effectiveStormThresholds()
+	wMinReach, wMaxProbers, wTimeout, wPinned := effectiveWitnessSettings()
 	syncInt := haSyncDefaultIntervalMin
 	checkInt := haWatchdogDefaultIntervalS
 	failThresh := haWatchdogDefaultThreshold
@@ -786,10 +787,16 @@ func (s *HAStandbyClass) BuildStatusView() model.HAStatusView {
 			PrimaryFailThreshold:    failThresh,
 			StandbyPublicURL:        strings.TrimSpace(Conf.HA.StandbyPublicURL),
 			PasskeyRPID:             strings.TrimSpace(Conf.HA.PasskeyRPID),
+			DisableCrossWitness:     Conf.HA.DisableCrossWitness,
+			WitnessServerIDs:        wPinned,
+			WitnessMinReachable:     wMinReach,
+			WitnessMaxProbers:       wMaxProbers,
+			WitnessProbeTimeoutSec:  int(wTimeout.Seconds()),
 		}
 	}
 
 	outHealthy, outPassed, outTotal, outLastAt, bState, bReason, bSince, gUntil, _, _, baseline, dropCnt, dropCC := HAGuardShared.Snapshot()
+	witnessEnabled, witnessProtected, witnessRecords := HAWitnessShared.SnapshotRecords()
 	online, total := countOnlineServers(s.now())
 
 	s.mu.RLock()
@@ -826,6 +833,9 @@ func (s *HAStandbyClass) BuildStatusView() model.HAStatusView {
 		PrimaryConsecutiveFails: wdFails,
 		PrimaryLastCheckAt:      wdLastAt,
 		PrimaryLastError:        wdErr,
+		WitnessEnabled:          witnessEnabled,
+		WitnessProtectedCount:   witnessProtected,
+		WitnessRecords:          witnessRecords,
 	}
 }
 
@@ -915,6 +925,38 @@ func (s *HAStandbyClass) UpdatePrimaryConfig(form model.HAConfigForm) (model.HAS
 		}
 		if form.PasskeyRPID != nil {
 			Conf.HA.PasskeyRPID = strings.ToLower(strings.TrimSpace(*form.PasskeyRPID))
+		}
+		if form.DisableCrossWitness != nil {
+			Conf.HA.DisableCrossWitness = *form.DisableCrossWitness
+		}
+		if form.WitnessServerIDs != nil {
+			cleaned := make([]uint64, 0, len(form.WitnessServerIDs))
+			seen := map[uint64]bool{}
+			for _, id := range form.WitnessServerIDs {
+				if id > 0 && !seen[id] {
+					seen[id] = true
+					cleaned = append(cleaned, id)
+				}
+			}
+			Conf.HA.WitnessServerIDs = cleaned
+		}
+		if form.WitnessMinReachable != nil {
+			if *form.WitnessMinReachable < 1 || *form.WitnessMinReachable > 5 {
+				return errors.New("交叉见证最少可达节点数需在 1-5 之间")
+			}
+			Conf.HA.WitnessMinReachable = *form.WitnessMinReachable
+		}
+		if form.WitnessMaxProbers != nil {
+			if *form.WitnessMaxProbers < 1 || *form.WitnessMaxProbers > 6 {
+				return errors.New("交叉见证并发探测节点数需在 1-6 之间")
+			}
+			Conf.HA.WitnessMaxProbers = *form.WitnessMaxProbers
+		}
+		if form.WitnessProbeTimeoutSec != nil {
+			if *form.WitnessProbeTimeoutSec < 3 || *form.WitnessProbeTimeoutSec > 20 {
+				return errors.New("交叉见证探测超时需在 3-20 秒之间")
+			}
+			Conf.HA.WitnessProbeTimeoutSec = *form.WitnessProbeTimeoutSec
 		}
 		return save()
 	})

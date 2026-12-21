@@ -347,6 +347,9 @@ func checkStatus() {
 	if HAGuardShared != nil {
 		HAGuardShared.ObserveFleetTick(m, time.Now())
 	}
+	if HAWitnessShared != nil {
+		HAWitnessShared.ObserveFleetTick(m, time.Now())
+	}
 
 	for _, alert := range Alerts {
 		// 跳过未启用
@@ -442,9 +445,16 @@ func checkStatusForServer(alert *model.AlertRule, server *model.Server) {
 
 	// 本次未通过检查
 	if !passed {
-		if !metricRule && HAGuardShared != nil {
-			if suppressed, _ := HAGuardShared.SuppressesOfflineAlerts(); suppressed {
-				return
+		if !metricRule {
+			if HAGuardShared != nil {
+				if suppressed, _ := HAGuardShared.SuppressesOfflineAlerts(); suppressed {
+					return
+				}
+			}
+			if HAWitnessShared != nil {
+				if suppressed, _ := HAWitnessShared.SuppressesOfflineAlert(server.ID); suppressed {
+					return
+				}
 			}
 		}
 		newIncident := alertsPrevState[alert.ID][server.ID] != _RuleCheckFail
