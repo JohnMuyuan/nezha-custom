@@ -74,12 +74,14 @@ func TestRecordOfflineCloseFailurePreservesBoundary(t *testing.T) {
 
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
 	atStart := base
-	atLastActive := atStart.Add(model.OnlineActiveWindow) // 恰好达到节流窗口，触发落库
-	atOffline := atLastActive.Add(15 * time.Second)       // 观察到的断线时刻
+	atLastActive := atStart.Add(model.OnlineActiveWindow)
+	atOffline := atLastActive.Add(15 * time.Second) // 观察到的断线时刻
 	atReconnect := atOffline.Add(10 * time.Minute)
 
 	r.RecordOnline(1, atStart)
 	r.RecordOnline(1, atLastActive)
+	// 常规心跳统一由定时清扫批量落库，确保单次事务写入 last_active_at
+	r.SweepStale(atLastActive, func(uint64) (time.Time, bool) { return atLastActive, true })
 	require.Len(t, r.open, 1)
 	first := getOnlineSession(t, r.open[1].id)
 	require.WithinDuration(t, atLastActive, first.LastActiveAt, time.Second)
@@ -182,18 +184,34 @@ func TestRecordOnlinePersistsLastActiveThrottled(t *testing.T) {
 	setupOnlineHistoryTestDB(t)
 	r := NewOnlineHistoryRecorder()
 
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Second)
 	r.RecordOnline(1, now)
-	// 窗口内的重复上报不应触发落库
+	// 窗口内的重复上报不应触发零散单行落库
 	r.RecordOnline(1, now.Add(5*time.Second))
+	r.RecordOnline(1, now.Add(model.OnlineActiveWindow))
 	s := r.open[1]
 	stored := getOnlineSession(t, s.id)
 	require.WithinDuration(t, now, stored.LastActiveAt, time.Second)
 
-	// 超过窗口后落库
-	r.RecordOnline(1, now.Add(model.OnlineActiveWindow+time.Second))
+	// 定时清扫将活跃会话统一批量落库
+	sweptAt := now.Add(model.OnlineActiveWindow)
+	r.SweepStale(sweptAt, func(uint64) (time.Time, bool) { return sweptAt, true })
 	stored = getOnlineSession(t, s.id)
-	require.WithinDuration(t, now.Add(model.OnlineActiveWindow+time.Second), stored.LastActiveAt, time.Second)
+	require.WithinDuration(t, sweptAt, stored.LastActiveAt, time.Second)
+
+	// 若长时间未触发清扫，上报热路径在兜底窗口（3*OnlineActiveWindow）后仍会自动落库
+	t1 := sweptAt.Add(25 * time.Second)
+	t2 := t1.Add(25 * time.Second)
+	t3 := t2.Add(25 * time.Second)
+	t4 := sweptAt.Add(onlineReportFallbackPersistWindow + time.Second)
+	r.RecordOnline(1, t1)
+	r.RecordOnline(1, t2)
+	r.RecordOnline(1, t3)
+	stored = getOnlineSession(t, s.id)
+	require.WithinDuration(t, sweptAt, stored.LastActiveAt, time.Second)
+	r.RecordOnline(1, t4)
+	stored = getOnlineSession(t, s.id)
+	require.WithinDuration(t, t4, stored.LastActiveAt, time.Second)
 }
 
 func TestRecordOfflineClosesSession(t *testing.T) {

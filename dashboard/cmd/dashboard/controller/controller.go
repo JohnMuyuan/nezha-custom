@@ -405,7 +405,15 @@ func handle[T any](c *gin.Context, handler handlerFunc[T]) {
 		c.JSON(http.StatusOK, model.CommonResponse[T]{Success: true, Data: data})
 		return
 	}
-	switch err.(type) {
+	switch e := err.(type) {
+	case *busyError:
+		retrySec := e.retryAfterSec
+		if retrySec < 1 {
+			retrySec = 1
+		}
+		c.Header("Retry-After", fmt.Sprintf("%d", retrySec))
+		c.JSON(http.StatusTooManyRequests, newErrorResponse(e))
+		return
 	case *gormError:
 		log.Printf("NEZHA>> gorm error: %v", err)
 		c.JSON(http.StatusOK, newErrorResponse(singleton.Localizer.ErrorT("database error")))

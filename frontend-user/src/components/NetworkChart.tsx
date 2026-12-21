@@ -84,10 +84,12 @@ export function NetworkChart({
 			previousQuery?.queryKey[1] === server_id
 				? keepPreviousData(previousData)
 				: undefined,
+		staleTime: period === "1d" ? 30_000 : 120_000,
 		retry: false,
 		refetchOnMount: true,
-		refetchOnWindowFocus: true,
-		refetchInterval: 10000,
+		refetchOnWindowFocus: false,
+		refetchInterval: period === "1d" ? 60_000 : 300_000,
+		refetchIntervalInBackground: false,
 	});
 
 	const monitors = monitorData?.success

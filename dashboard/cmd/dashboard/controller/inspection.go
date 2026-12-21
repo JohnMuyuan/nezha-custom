@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -41,7 +44,13 @@ func listServerInspections(c *gin.Context) (map[uint64]*model.InspectionSummary,
 		}
 		allowed[server.ID] = struct{}{}
 	}
-	return singleton.InspectionShared.ListSummaries(allowed), nil
+
+	// Cache per inspection revision + viewer key so repeated homepage loads return
+	// immediately (<1ms) while reflecting new inspection runs instantaneously.
+	cacheKey := fmt.Sprintf("insp::%s::%p::%d::%s", dbStorageIdentity(), singleton.InspectionShared, singleton.InspectionShared.Revision(), serviceResponseCacheKey(c))
+	return inspectionsSummaryCache.GetOrLoad(c.Request.Context(), cacheKey, 60*time.Second, 0, nil, func(_ context.Context) (map[uint64]*model.InspectionSummary, error) {
+		return singleton.InspectionShared.ListSummaries(allowed), nil
+	})
 }
 
 // GET /api/v1/server/:id/inspection

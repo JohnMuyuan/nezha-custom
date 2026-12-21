@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -635,23 +637,31 @@ func getServerMetrics(c *gin.Context) (*model.ServerMetricsResponse, error) {
 		return nil, singleton.Localizer.ErrorT("unauthorized: only 1d data available for guests")
 	}
 
-	response := &model.ServerMetricsResponse{
-		ServerID:   serverID,
-		ServerName: server.Name,
-		Metric:     metricName,
-		DataPoints: make([]model.ServerMetricsDataPoint, 0),
-	}
-
 	if !singleton.TSDBEnabled() {
-		return response, nil
+		return &model.ServerMetricsResponse{
+			ServerID:   serverID,
+			ServerName: server.Name,
+			Metric:     metricName,
+			DataPoints: make([]model.ServerMetricsDataPoint, 0),
+		}, nil
 	}
 
-	points, err := singleton.TSDBShared.QueryServerMetrics(serverID, metricType, period)
-	if err != nil {
-		return nil, err
-	}
-
-	response.DataPoints = points
-
-	return response, nil
+	serverName := server.Name
+	cacheKey := fmt.Sprintf("metrics::%s::%d::%s::%s", dbStorageIdentity(), serverID, metricName, periodStr)
+	freshTTL, staleTTL := tsdbPeriodCacheTTLs(period)
+	return metricsQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(_ context.Context) (*model.ServerMetricsResponse, error) {
+		points, qErr := singleton.TSDBShared.QueryServerMetrics(serverID, metricType, period)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if points == nil {
+			points = make([]model.ServerMetricsDataPoint, 0)
+		}
+		return &model.ServerMetricsResponse{
+			ServerID:   serverID,
+			ServerName: serverName,
+			Metric:     metricName,
+			DataPoints: points,
+		}, nil
+	})
 }

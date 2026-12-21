@@ -277,9 +277,11 @@ export default function ServerDetailOnlineHistory({
 		// 只在同一节点切换天数时保留内容，不能把上一节点历史与当前实时状态混合。
 		placeholderData: (previousData, previousQuery) =>
 			previousQuery?.queryKey[1] === server_id ? previousData : undefined,
+		staleTime: 60_000,
 		refetchOnMount: true,
-		refetchOnWindowFocus: true,
-		refetchInterval: 60000,
+		refetchOnWindowFocus: false,
+		refetchInterval: 120_000,
+		refetchIntervalInBackground: false,
 	});
 
 	// 游客仅能查 1 天：服务端拒绝 days>1 时自动回退到 1d 并锁定更长窗口，

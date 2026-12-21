@@ -39,9 +39,17 @@ type InspectionClass struct {
 	pendingMu   sync.Mutex
 	pending     map[uint64]*pendingInspectionTask
 	taskSeq     atomic.Uint64
+	revision    atomic.Uint64
 	sem         chan struct{}
 	semCap      int
 	semMu       sync.Mutex
+}
+
+func (ic *InspectionClass) Revision() uint64 {
+	if ic == nil {
+		return 0
+	}
+	return ic.revision.Load()
 }
 
 func NewInspectionClass() *InspectionClass {
@@ -53,6 +61,7 @@ func NewInspectionClass() *InspectionClass {
 		semCap:  2,
 	}
 	ic.taskSeq.Store(uint64(time.Now().UnixNano() & 0x0fffffff))
+	ic.revision.Store(1)
 	ic.loadFromDB()
 	return ic
 }
@@ -71,6 +80,7 @@ func (ic *InspectionClass) loadFromDB() {
 	for _, row := range rows {
 		ic.cache[row.ServerID] = decodeInspectionRow(&row)
 	}
+	ic.revision.Add(1)
 }
 
 func decodeInspectionRow(row *model.ServerInspection) *model.ServerInspectionPayload {
@@ -393,6 +403,7 @@ func (ic *InspectionClass) TriggerServer(serverID uint64, scopes []string) error
 		return nil // Already running; idempotent
 	}
 	ic.running[serverID] = true
+	ic.revision.Add(1)
 	ic.mu.Unlock()
 
 	go ic.executeInspection(serverID, scopes)
@@ -476,6 +487,7 @@ func (ic *InspectionClass) executeInspection(serverID uint64, reqScopes []string
 	defer func() {
 		ic.mu.Lock()
 		delete(ic.running, serverID)
+		ic.revision.Add(1)
 		ic.mu.Unlock()
 	}()
 
@@ -561,6 +573,7 @@ func (ic *InspectionClass) savePayload(payload *model.ServerInspectionPayload) {
 	ic.mu.Lock()
 	copied := *payload
 	ic.cache[payload.ServerID] = &copied
+	ic.revision.Add(1)
 	ic.mu.Unlock()
 
 	if payload.IPQuality != nil && ServerShared != nil {

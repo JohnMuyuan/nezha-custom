@@ -23,6 +23,14 @@ const (
 	// startupSweepGraceWindow prevents transient failback probes from prematurely
 	// closing a just-bridged session during the startup settling window.
 	startupSweepGraceWindow = 90 * time.Second
+	// onlineBatchPersistWindow is the age threshold used by SweepStale's
+	// single-transaction batch flush (runs every 30s). Slightly below 30s so
+	// every active server is coalesced into one SQLite transaction per sweep.
+	onlineBatchPersistWindow = 25 * time.Second
+	// onlineReportFallbackPersistWindow is the hot-path safety net if no sweep
+	// runs for an extended period. Keeping it above the 30s sweep cadence avoids
+	// N separate single-row SQLite fsyncs on every agent heartbeat cycle.
+	onlineReportFallbackPersistWindow = 3 * model.OnlineActiveWindow
 )
 
 type startupBridgeAnchor struct {
@@ -209,7 +217,7 @@ func (r *OnlineHistoryRecorder) RecordOnline(serverID uint64, at time.Time) {
 	} else if rt != nil {
 		rt.lastObserved = at
 		rt.revision++
-		persist = at.Sub(rt.lastPersist) >= model.OnlineActiveWindow
+		persist = at.Sub(rt.lastPersist) >= onlineReportFallbackPersistWindow
 	}
 	r.mu.Unlock()
 	if expired {
@@ -261,7 +269,7 @@ func (r *OnlineHistoryRecorder) observe(serverID uint64, at time.Time) bool {
 	rt.lastObserved = at
 	rt.revision++
 	// dbMu is ordered before mu: it can be tried here, but not waited for.
-	persist := at.Sub(rt.lastPersist) >= model.OnlineActiveWindow && r.dbMu.TryLock()
+	persist := at.Sub(rt.lastPersist) >= onlineReportFallbackPersistWindow && r.dbMu.TryLock()
 	r.mu.Unlock()
 	if persist {
 		defer r.dbMu.Unlock()
@@ -476,7 +484,7 @@ func (r *OnlineHistoryRecorder) KeepAliveByWitness(serverID uint64, at time.Time
 		rt.lastObserved = at
 		rt.revision++
 	}
-	needPersist := at.Sub(rt.lastPersist) >= model.OnlineActiveWindow && r.dbMu.TryLock()
+	needPersist := at.Sub(rt.lastPersist) >= onlineReportFallbackPersistWindow && r.dbMu.TryLock()
 	r.mu.Unlock()
 	if needPersist {
 		defer r.dbMu.Unlock()
@@ -573,7 +581,7 @@ func (r *OnlineHistoryRecorder) staleLocked(id uint64, candidate onlineSessionRu
 func (r *OnlineHistoryRecorder) persistOverdue(sessions map[uint64]onlineSessionRuntime) {
 	overdue := make(map[uint64]onlineSessionRuntime)
 	for id, rt := range sessions {
-		if rt.lastObserved.Sub(rt.lastPersist) >= model.OnlineActiveWindow {
+		if rt.lastObserved.Sub(rt.lastPersist) >= onlineBatchPersistWindow {
 			overdue[id] = rt
 		}
 	}

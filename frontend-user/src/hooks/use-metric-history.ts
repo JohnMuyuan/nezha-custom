@@ -12,12 +12,15 @@ export function useMetricHistory(
 	metrics: readonly MetricType[],
 	period: ChartPeriod,
 ) {
+	const staleTime =
+		period === "30d" ? 300_000 : period === "7d" ? 180_000 : 60_000;
 	const queries = useQueries({
 		queries: metrics.map((metric) => ({
 			queryKey: ["server-metrics", serverId, metric, period],
 			enabled: period !== "realtime",
 			retry: false,
-			staleTime: 30_000,
+			staleTime,
+			refetchOnWindowFocus: false,
 			queryFn: async ({ signal }: { signal: AbortSignal }) => {
 				if (period === "realtime") return [] as MetricPoint[];
 				const response = await fetchServerMetrics(serverId, metric, period, {

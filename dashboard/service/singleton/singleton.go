@@ -108,6 +108,7 @@ func InitDBFromPath(path string) error {
 	if err := enableIncrementalVacuumOnNewDB(context.Background()); err != nil {
 		log.Printf("NEZHA>> SQLite: could not enable incremental auto_vacuum on the new database: %v", err)
 	}
+	enableSQLiteWALMode(path)
 	// Tokens issued before api_tokens.user_version existed inherit the owner's
 	// current version, so an upgrade keeps them valid until the next credential change.
 	backfillAPITokenUserVersion := DB.Migrator().HasTable(&model.APIToken{}) && !DB.Migrator().HasColumn(&model.APIToken{}, "user_version")
@@ -129,6 +130,7 @@ func InitDBFromPath(path string) error {
 		return err
 	}
 	_ = DB.Exec("CREATE INDEX IF NOT EXISTS idx_transfers_server_id ON transfers(server_id)").Error
+	_ = DB.Exec("CREATE INDEX IF NOT EXISTS idx_transfers_server_created ON transfers(server_id, created_at)").Error
 	if backfillAPITokenUserVersion {
 		if err := DB.Exec("UPDATE api_tokens SET user_version = COALESCE((SELECT token_version FROM users WHERE users.id = api_tokens.user_id), 0)").Error; err != nil {
 			return err

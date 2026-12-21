@@ -36,8 +36,9 @@ export default function ServerDetailChart({
 	const { data: settingData } = useQuery({
 		queryKey: ["setting"],
 		queryFn: () => fetchSetting(),
+		staleTime: 60_000,
 		refetchOnMount: true,
-		refetchOnWindowFocus: true,
+		refetchOnWindowFocus: false,
 	});
 	const isTsdbEnabled = settingData?.data?.tsdb_enabled ?? true;
 

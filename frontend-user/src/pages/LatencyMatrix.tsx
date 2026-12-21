@@ -164,8 +164,14 @@ export default function LatencyMatrix() {
 		queryKey: ["latency-overview", period],
 		queryFn: () => fetchLatencyOverview(period),
 		placeholderData: keepPreviousData,
-		refetchInterval: autoRefresh ? 30_000 : false,
-		refetchOnWindowFocus: true,
+		staleTime: period === "7d" || period === "30d" ? 120_000 : 30_000,
+		refetchInterval: autoRefresh
+			? period === "7d" || period === "30d"
+				? 180_000
+				: 60_000
+			: false,
+		refetchIntervalInBackground: false,
+		refetchOnWindowFocus: false,
 		retry: false,
 	});
 

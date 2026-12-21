@@ -74,8 +74,9 @@ export function useServerOnlineSummaryMap() {
 	return useQuery({
 		queryKey: ["server-online-summary", SUMMARY_DAYS, SUMMARY_SLOTS],
 		queryFn: () => fetchServerOnlineSummary(SUMMARY_DAYS, SUMMARY_SLOTS),
-		staleTime: 60_000,
-		refetchInterval: 60_000,
+		staleTime: 120_000,
+		refetchInterval: 120_000,
+		refetchIntervalInBackground: false,
 		refetchOnWindowFocus: false,
 		retry: false,
 	});

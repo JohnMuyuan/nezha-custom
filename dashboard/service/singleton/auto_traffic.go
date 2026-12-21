@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/utils"
@@ -24,6 +25,7 @@ var (
 
 	autoCycleCacheMu sync.Mutex
 	autoCycleCache   = make(map[uint64]cachedServerTransferSum)
+	autoCycleSF      singleflight.Group
 )
 
 type cachedServerTransferSum struct {
@@ -272,29 +274,36 @@ func queryCachedTransferSum(serverID uint64, from, to, now time.Time) (inBytes, 
 	}
 	autoCycleCacheMu.Unlock()
 
-	var row struct {
-		InSum  uint64 `gorm:"column:in_sum"`
-		OutSum uint64 `gorm:"column:out_sum"`
+	sfKey := strconv.FormatUint(serverID, 10) + ":" + strconv.FormatInt(fromKey, 10) + ":" + strconv.FormatInt(toKey, 10)
+	v, _, _ := autoCycleSF.Do(sfKey, func() (any, error) {
+		var row struct {
+			InSum  uint64 `gorm:"column:in_sum"`
+			OutSum uint64 `gorm:"column:out_sum"`
+		}
+		err := DB.Model(&model.Transfer{}).
+			Select("COALESCE(SUM(`in`), 0) AS in_sum, COALESCE(SUM(`out`), 0) AS out_sum").
+			Where("datetime(`created_at`) >= datetime(?) AND datetime(`created_at`) < datetime(?) AND datetime(`created_at`) <= datetime(?) AND server_id = ?",
+				from.UTC(), to.UTC(), now.UTC(), serverID).
+			Scan(&row).Error
+		if err != nil {
+			return cachedServerTransferSum{}, err
+		}
+		entry := cachedServerTransferSum{
+			fromUTC:   fromKey,
+			toUTC:     toKey,
+			inBytes:   row.InSum,
+			outBytes:  row.OutSum,
+			fetchedAt: now,
+		}
+		autoCycleCacheMu.Lock()
+		autoCycleCache[serverID] = entry
+		autoCycleCacheMu.Unlock()
+		return entry, nil
+	})
+	if entry, ok := v.(cachedServerTransferSum); ok {
+		return entry.inBytes, entry.outBytes
 	}
-	err := DB.Model(&model.Transfer{}).
-		Select("COALESCE(SUM(`in`), 0) AS in_sum, COALESCE(SUM(`out`), 0) AS out_sum").
-		Where("datetime(`created_at`) >= datetime(?) AND datetime(`created_at`) < datetime(?) AND datetime(`created_at`) <= datetime(?) AND server_id = ?",
-			from.UTC(), to.UTC(), now.UTC(), serverID).
-		Scan(&row).Error
-	if err != nil {
-		return 0, 0
-	}
-
-	autoCycleCacheMu.Lock()
-	autoCycleCache[serverID] = cachedServerTransferSum{
-		fromUTC:   fromKey,
-		toUTC:     toKey,
-		inBytes:   row.InSum,
-		outBytes:  row.OutSum,
-		fetchedAt: now,
-	}
-	autoCycleCacheMu.Unlock()
-	return row.InSum, row.OutSum
+	return 0, 0
 }
 
 func computeDirectionalBytes(trafficType string, inTotal, outTotal uint64) uint64 {

@@ -223,9 +223,7 @@ func TestGetServerOnlineSummaryBatchAndHiddenIsolation(t *testing.T) {
 	seedOnlineSessions(t, hidden.ID, now)
 
 	// 清理测试缓存避免串扰
-	onlineSummaryCacheMu.Lock()
-	clear(onlineSummaryCache)
-	onlineSummaryCacheMu.Unlock()
+	onlineSummaryQueryCache.Reset()
 
 	guestCtx := onlineHistoryCtx(t, "1", "days=30")
 	guestCtx.Request = httptest.NewRequest(http.MethodGet, "/api/v1/server/online-summary?days=30", nil)

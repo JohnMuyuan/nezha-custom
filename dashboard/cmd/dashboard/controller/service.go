@@ -29,21 +29,59 @@ import (
 // @Success 200 {object} model.CommonResponse[model.ServiceResponse]
 // @Router /service [get]
 func showService(c *gin.Context) (*model.ServiceResponse, error) {
-	res, err, _ := requestGroup.Do(serviceResponseCacheKey(c), func() (any, error) {
-		stats := filterServiceStatsForViewer(c, singleton.ServiceSentinelShared.CopyStats())
-		cycleTransferStats := singleton.MergeAutoCycleTransferStats(singleton.CopyCycleTransferStats())
-		return []any{
-			stats, filterCycleTransferStatsForViewer(c, cycleTransferStats),
-		}, nil
-	})
-	if err != nil {
-		return nil, err
+	allowedServices := make(map[uint64]struct{})
+	for serviceID, service := range singleton.ServiceSentinelShared.GetList() {
+		if userCanViewService(c, service) {
+			allowedServices[serviceID] = struct{}{}
+		}
+	}
+	allowedServers := make(map[uint64]struct{})
+	for serverID, server := range singleton.ServerShared.GetList() {
+		if userCanViewServer(c, server) {
+			allowedServers[serverID] = struct{}{}
+		}
 	}
 
-	return &model.ServiceResponse{
-		Services:           res.([]any)[0].(map[uint64]model.ServiceResponseItem),
-		CycleTransferStats: res.([]any)[1].(map[uint64]model.CycleTransferStats),
-	}, nil
+	cacheKey := fmt.Sprintf("show-service::%s::%s", dbStorageIdentity(), serviceResponseCacheKey(c))
+	return showServiceQueryCache.GetOrLoad(c.Request.Context(), cacheKey, 10*time.Second, 20*time.Second, nil, func(_ context.Context) (*model.ServiceResponse, error) {
+		rawStats := singleton.ServiceSentinelShared.CopyStats()
+		filteredStats := make(map[uint64]model.ServiceResponseItem, len(rawStats))
+		for serviceID, stat := range rawStats {
+			if _, ok := allowedServices[serviceID]; ok {
+				filteredStats[serviceID] = stat
+			}
+		}
+
+		cycleTransferStats := singleton.MergeAutoCycleTransferStats(singleton.CopyCycleTransferStats())
+		filteredCycles := make(map[uint64]model.CycleTransferStats, len(cycleTransferStats))
+		for id, cycleStats := range cycleTransferStats {
+			cycleStats.ServerName = filterMapByAllowedIDs(cycleStats.ServerName, allowedServers)
+			cycleStats.Transfer = filterMapByAllowedIDs(cycleStats.Transfer, allowedServers)
+			cycleStats.NextUpdate = filterMapByAllowedIDs(cycleStats.NextUpdate, allowedServers)
+			if len(cycleStats.ServerName) == 0 && len(cycleStats.Transfer) == 0 && len(cycleStats.NextUpdate) == 0 {
+				continue
+			}
+			filteredCycles[id] = cycleStats
+		}
+
+		return &model.ServiceResponse{
+			Services:           filteredStats,
+			CycleTransferStats: filteredCycles,
+		}, nil
+	})
+}
+
+func filterMapByAllowedIDs[T any](values map[uint64]T, allowed map[uint64]struct{}) map[uint64]T {
+	if len(values) == 0 {
+		return values
+	}
+	filtered := make(map[uint64]T, len(values))
+	for serverID, value := range values {
+		if _, ok := allowed[serverID]; ok {
+			filtered[serverID] = value
+		}
+	}
+	return filtered
 }
 
 func filterServiceStatsForViewer(c *gin.Context, stats map[uint64]model.ServiceResponseItem) map[uint64]model.ServiceResponseItem {
@@ -168,35 +206,47 @@ func getServiceHistory(c *gin.Context) (*model.ServiceHistoryResponse, error) {
 		return nil, err
 	}
 
-	response := &model.ServiceHistoryResponse{
-		ServiceID:   serviceID,
-		ServiceName: service.Name,
-		Servers:     make([]model.ServerServiceStats, 0),
-	}
-
-	if !singleton.TSDBEnabled() {
-		return queryServiceHistoryFromDB(c, serviceID, period, response)
-	}
-
-	result, err := singleton.TSDBShared.QueryServiceHistory(serviceID, period)
-	if err != nil {
-		return nil, err
-	}
-
+	// Snapshot visible servers before entering the cache loader so background SWR
+	// refreshes never read request-scoped *gin.Context.
 	serverMap := singleton.ServerShared.GetList()
-
-	filtered := result.Servers[:0]
-	for i := range result.Servers {
-		server, ok := serverMap[result.Servers[i].ServerID]
-		if !ok || !userCanViewServer(c, server) {
-			continue
+	allowedServers := make(map[uint64]string, len(serverMap))
+	for sid, srv := range serverMap {
+		if srv != nil && userCanViewServer(c, srv) {
+			allowedServers[sid] = srv.Name
 		}
-		result.Servers[i].ServerName = server.Name
-		filtered = append(filtered, result.Servers[i])
 	}
-	response.Servers = filtered
+	serviceName := service.Name
+	cacheKey := fmt.Sprintf("svc-history::%s::%d::%s::%s", dbStorageIdentity(), serviceID, periodStr, serviceResponseCacheKey(c))
+	freshTTL, staleTTL := tsdbPeriodCacheTTLs(period)
 
-	return response, nil
+	return serviceHistoryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) (*model.ServiceHistoryResponse, error) {
+		response := &model.ServiceHistoryResponse{
+			ServiceID:   serviceID,
+			ServiceName: serviceName,
+			Servers:     make([]model.ServerServiceStats, 0),
+		}
+		if !singleton.TSDBEnabled() {
+			return queryServiceHistoryFromDB(ctx, serviceID, period, response, allowedServers)
+		}
+
+		result, qErr := singleton.TSDBShared.QueryServiceHistory(serviceID, period)
+		if qErr != nil {
+			return nil, qErr
+		}
+
+		filtered := make([]model.ServerServiceStats, 0, len(result.Servers))
+		for i := range result.Servers {
+			name, ok := allowedServers[result.Servers[i].ServerID]
+			if !ok {
+				continue
+			}
+			item := result.Servers[i]
+			item.ServerName = name
+			filtered = append(filtered, item)
+		}
+		response.Servers = filtered
+		return response, nil
+	})
 }
 
 // SQLite stores IEEE 754 NaN as NULL and ±Inf as ±9e999; map them to 0.0 to
@@ -249,14 +299,14 @@ func downsampleIntervalSeconds(period tsdb.QueryPeriod) int64 {
 	return secs
 }
 
-func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.QueryPeriod, response *model.ServiceHistoryResponse) (*model.ServiceHistoryResponse, error) {
+func queryServiceHistoryFromDB(ctx context.Context, serviceID uint64, period tsdb.QueryPeriod, response *model.ServiceHistoryResponse, allowedServers map[uint64]string) (*model.ServiceHistoryResponse, error) {
 	since := time.Now().Add(-period.Duration())
 	intervalSecs := downsampleIntervalSeconds(period)
 
 	// The request context ends the query when the client goes away: the
 	// route is public, and a 30-day aggregate is not cheap. Database errors
 	// are logged and answered as the generic database error.
-	rows, err := singleton.DB.WithContext(c.Request.Context()).Raw(
+	rows, err := singleton.DB.WithContext(ctx).Raw(
 		queryServiceHistoryBucketsSQL,
 		intervalSecs, intervalSecs, serviceID, since,
 	).Rows()
@@ -265,7 +315,6 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 	}
 	defer rows.Close()
 
-	serverMap := singleton.ServerShared.GetList()
 	type serverAccum struct {
 		serverName string
 		totalDelay float64
@@ -285,11 +334,11 @@ func queryServiceHistoryFromDB(c *gin.Context, serviceID uint64, period tsdb.Que
 		}
 		acc, ok := accums[r.ServerID]
 		if !ok {
-			server, exists := serverMap[r.ServerID]
-			if !exists || !userCanViewServer(c, server) {
+			serverName, exists := allowedServers[r.ServerID]
+			if !exists {
 				continue
 			}
-			acc = &serverAccum{serverName: server.Name}
+			acc = &serverAccum{serverName: serverName}
 			accums[r.ServerID] = acc
 			order = append(order, r.ServerID)
 		}
@@ -397,54 +446,59 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 		}
 	}
 
-	var result []*model.ServiceInfos
+	serverName := server.Name
+	cacheKey := fmt.Sprintf("srv-svc::%s::%d::%s::%s", dbStorageIdentity(), serverID, periodStr, serviceResponseCacheKey(c))
+	freshTTL, staleTTL := tsdbPeriodCacheTTLs(period)
 
-	if !singleton.TSDBEnabled() {
-		return queryServerServicesFromDB(c.Request.Context(), serverID, server.Name, period, services)
-	}
+	return serverServiceQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) ([]*model.ServiceInfos, error) {
+		if !singleton.TSDBEnabled() {
+			return queryServerServicesFromDB(ctx, serverID, serverName, period, services)
+		}
 
-	historyResults, err := singleton.TSDBShared.QueryServiceHistoryByServerID(serverID, period)
-	if err != nil {
-		return nil, err
-	}
+		historyResults, qErr := singleton.TSDBShared.QueryServiceHistoryByServerID(serverID, period)
+		if qErr != nil {
+			return nil, qErr
+		}
 
-	for _, service := range services {
-		if service.Cover == model.ServiceCoverAll {
-			if service.SkipServers[serverID] {
+		var result []*model.ServiceInfos
+		for _, service := range services {
+			if service.Cover == model.ServiceCoverAll {
+				if service.SkipServers[serverID] {
+					continue
+				}
+			} else {
+				if !service.SkipServers[serverID] {
+					continue
+				}
+			}
+
+			historyResult, ok := historyResults[service.ID]
+			if !ok || len(historyResult.Servers) == 0 {
 				continue
 			}
-		} else {
-			if !service.SkipServers[serverID] {
-				continue
+
+			serverStats := historyResult.Servers[0]
+
+			infos := &model.ServiceInfos{
+				ServiceID:    service.ID,
+				ServerID:     serverID,
+				ServiceName:  service.Name,
+				ServerName:   serverName,
+				DisplayIndex: service.DisplayIndex,
+				CreatedAt:    make([]int64, len(serverStats.Stats.DataPoints)),
+				AvgDelay:     make([]float64, len(serverStats.Stats.DataPoints)),
 			}
+
+			for i, dp := range serverStats.Stats.DataPoints {
+				infos.CreatedAt[i] = dp.Timestamp
+				infos.AvgDelay[i] = dp.Delay
+			}
+
+			result = append(result, infos)
 		}
 
-		historyResult, ok := historyResults[service.ID]
-		if !ok || len(historyResult.Servers) == 0 {
-			continue
-		}
-
-		serverStats := historyResult.Servers[0]
-
-		infos := &model.ServiceInfos{
-			ServiceID:    service.ID,
-			ServerID:     serverID,
-			ServiceName:  service.Name,
-			ServerName:   server.Name,
-			DisplayIndex: service.DisplayIndex,
-			CreatedAt:    make([]int64, len(serverStats.Stats.DataPoints)),
-			AvgDelay:     make([]float64, len(serverStats.Stats.DataPoints)),
-		}
-
-		for i, dp := range serverStats.Stats.DataPoints {
-			infos.CreatedAt[i] = dp.Timestamp
-			infos.AvgDelay[i] = dp.Delay
-		}
-
-		result = append(result, infos)
-	}
-
-	return result, nil
+		return result, nil
+	})
 }
 
 func queryServerServicesFromDB(ctx context.Context, serverID uint64, serverName string, period tsdb.QueryPeriod, services []*model.Service) ([]*model.ServiceInfos, error) {

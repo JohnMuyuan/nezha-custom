@@ -49,7 +49,8 @@ export function useInspectionSummaries(enabled: boolean) {
 		queryKey: ["server-inspections"],
 		queryFn: fetchAllInspections,
 		enabled,
-		staleTime: 60_000,
+		staleTime: 300_000,
+		refetchOnWindowFocus: false,
 		retry: false,
 	});
 }

@@ -42,9 +42,11 @@ export function ServiceTracker({ serverList }: { serverList: NezhaServer[] }) {
 	const { data: serviceData, isLoading } = useQuery({
 		queryKey: ["service"],
 		queryFn: () => fetchService(),
+		staleTime: 25_000,
 		refetchOnMount: true,
-		refetchOnWindowFocus: true,
-		refetchInterval: 10000,
+		refetchOnWindowFocus: false,
+		refetchInterval: 30_000,
+		refetchIntervalInBackground: false,
 		retry: false,
 	});
 

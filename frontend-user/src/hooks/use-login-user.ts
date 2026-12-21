@@ -16,11 +16,11 @@ export function useLoginUser() {
 				throw error;
 			}
 		},
-		staleTime: 30_000,
+		staleTime: 60_000,
 		refetchOnMount: true,
 		refetchOnWindowFocus: "always",
 		refetchOnReconnect: "always",
-		refetchInterval: 30_000,
+		refetchInterval: 120_000,
 		refetchIntervalInBackground: false,
 		retry: false,
 	});

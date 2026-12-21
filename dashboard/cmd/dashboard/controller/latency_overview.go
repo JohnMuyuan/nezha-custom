@@ -2,11 +2,11 @@ package controller
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"slices"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,8 +17,12 @@ import (
 )
 
 const (
-	latencyOverviewCacheTTL       = 15 * time.Second
-	latencyOverviewLongCacheTTL   = 60 * time.Second
+	latencyOverviewCacheTTL       = 30 * time.Second
+	latencyOverviewStaleTTL       = 90 * time.Second
+	latencyOverview7dCacheTTL     = 120 * time.Second
+	latencyOverview7dStaleTTL     = 300 * time.Second
+	latencyOverview30dCacheTTL    = 300 * time.Second
+	latencyOverview30dStaleTTL    = 600 * time.Second
 	latencyOverviewSparklineCount = 40
 	latencyOverviewOnlineWindow   = 30 * time.Second
 )
@@ -29,25 +33,16 @@ type latencyPeriodSpec struct {
 	requiresLogin      bool
 	downsampleBucketMs int64
 	cacheTTL           time.Duration
+	staleTTL           time.Duration
 }
 
 var latencyPeriodSpecs = map[string]latencyPeriodSpec{
-	"1h":  {name: "1h", duration: 1 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
-	"6h":  {name: "6h", duration: 6 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
-	"1d":  {name: "1d", duration: 24 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL},
-	"7d":  {name: "7d", duration: 7 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((30 * time.Minute) / time.Millisecond), cacheTTL: latencyOverviewLongCacheTTL},
-	"30d": {name: "30d", duration: 30 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((2 * time.Hour) / time.Millisecond), cacheTTL: latencyOverviewLongCacheTTL},
+	"1h":  {name: "1h", duration: 1 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL, staleTTL: latencyOverviewStaleTTL},
+	"6h":  {name: "6h", duration: 6 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL, staleTTL: latencyOverviewStaleTTL},
+	"1d":  {name: "1d", duration: 24 * time.Hour, requiresLogin: false, cacheTTL: latencyOverviewCacheTTL, staleTTL: latencyOverviewStaleTTL},
+	"7d":  {name: "7d", duration: 7 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((30 * time.Minute) / time.Millisecond), cacheTTL: latencyOverview7dCacheTTL, staleTTL: latencyOverview7dStaleTTL},
+	"30d": {name: "30d", duration: 30 * 24 * time.Hour, requiresLogin: false, downsampleBucketMs: int64((2 * time.Hour) / time.Millisecond), cacheTTL: latencyOverview30dCacheTTL, staleTTL: latencyOverview30dStaleTTL},
 }
-
-type cachedLatencyOverview struct {
-	resp      *model.LatencyOverviewResponse
-	expiresAt time.Time
-}
-
-var (
-	latencyOverviewCacheMu sync.RWMutex
-	latencyOverviewCache   = make(map[string]cachedLatencyOverview)
-)
 
 func parseLatencyOverviewPeriod(raw string) (latencyPeriodSpec, error) {
 	if raw == "" {
@@ -82,59 +77,6 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 		}
 	}
 
-	cacheKey := fmt.Sprintf("latency-overview::%s::%s", spec.name, serviceResponseCacheKey(c))
-	now := time.Now()
-
-	latencyOverviewCacheMu.RLock()
-	if cached, ok := latencyOverviewCache[cacheKey]; ok && now.Before(cached.expiresAt) {
-		latencyOverviewCacheMu.RUnlock()
-		return cached.resp, nil
-	}
-	latencyOverviewCacheMu.RUnlock()
-
-	v, err, _ := requestGroup.Do(cacheKey, func() (any, error) {
-		resp, err := buildLatencyOverview(c, spec, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		latencyOverviewCacheMu.Lock()
-		// Keep cache bounded if many distinct tokens hit it.
-		if len(latencyOverviewCache) > 64 {
-			cutoff := time.Now()
-			for k, item := range latencyOverviewCache {
-				if cutoff.After(item.expiresAt) {
-					delete(latencyOverviewCache, k)
-				}
-			}
-		}
-		ttl := spec.cacheTTL
-		if ttl <= 0 {
-			ttl = latencyOverviewCacheTTL
-		}
-		latencyOverviewCache[cacheKey] = cachedLatencyOverview{
-			resp:      resp,
-			expiresAt: time.Now().Add(ttl),
-		}
-		latencyOverviewCacheMu.Unlock()
-		return resp, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.(*model.LatencyOverviewResponse), nil
-}
-
-func serviceCoversServer(service *model.Service, serverID uint64) bool {
-	if service == nil {
-		return false
-	}
-	if service.Cover == model.ServiceCoverAll {
-		return !service.SkipServers[serverID]
-	}
-	return service.SkipServers[serverID]
-}
-
-func buildLatencyOverview(c *gin.Context, spec latencyPeriodSpec, now time.Time) (*model.LatencyOverviewResponse, error) {
 	allServices := singleton.ServiceSentinelShared.GetSortedList()
 	visibleServices := make([]*model.Service, 0, len(allServices))
 	for _, s := range allServices {
@@ -150,6 +92,32 @@ func buildLatencyOverview(c *gin.Context, spec latencyPeriodSpec, now time.Time)
 			visibleServers = append(visibleServers, srv)
 		}
 	}
+
+	cacheKey := fmt.Sprintf("latency-overview::%s::%s::%s", dbStorageIdentity(), spec.name, serviceResponseCacheKey(c))
+	ttl := spec.cacheTTL
+	if ttl <= 0 {
+		ttl = latencyOverviewCacheTTL
+	}
+	staleTTL := spec.staleTTL
+	if staleTTL <= 0 {
+		staleTTL = latencyOverviewStaleTTL
+	}
+	return latencyOverviewQueryCache.GetOrLoad(c.Request.Context(), cacheKey, ttl, staleTTL, heavyQueryGate, func(_ context.Context) (*model.LatencyOverviewResponse, error) {
+		return buildLatencyOverview(visibleServices, visibleServers, spec, time.Now())
+	})
+}
+
+func serviceCoversServer(service *model.Service, serverID uint64) bool {
+	if service == nil {
+		return false
+	}
+	if service.Cover == model.ServiceCoverAll {
+		return !service.SkipServers[serverID]
+	}
+	return service.SkipServers[serverID]
+}
+
+func buildLatencyOverview(visibleServices []*model.Service, visibleServers []*model.Server, spec latencyPeriodSpec, now time.Time) (*model.LatencyOverviewResponse, error) {
 
 	bucketMs := max(int64(spec.duration.Milliseconds())/latencyOverviewSparklineCount, int64(30*1000))
 	since := now.Add(-spec.duration)

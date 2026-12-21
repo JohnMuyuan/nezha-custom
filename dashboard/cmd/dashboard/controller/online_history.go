@@ -1,9 +1,9 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -12,16 +12,13 @@ import (
 	"github.com/nezhahq/nezha/service/singleton"
 )
 
-const onlineSummaryCacheTTL = 30 * time.Second
-
-type cachedOnlineSummary struct {
-	resp      *model.OnlineSummaryResponse
-	expiresAt time.Time
-}
-
-var (
-	onlineSummaryCacheMu sync.RWMutex
-	onlineSummaryCache   = make(map[string]cachedOnlineSummary)
+const (
+	onlineSummaryCacheTTL       = 60 * time.Second
+	onlineSummaryCacheStaleTTL  = 180 * time.Second
+	onlineHistoryShortCacheTTL  = 30 * time.Second
+	onlineHistoryShortStaleTTL  = 90 * time.Second
+	onlineHistoryLongCacheTTL   = 60 * time.Second
+	onlineHistoryLongStaleTTL   = 180 * time.Second
 )
 
 // Get server online history
@@ -71,7 +68,34 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		days = d
 	}
 
+	freshTTL, staleTTL := onlineHistoryShortCacheTTL, onlineHistoryShortStaleTTL
+	if days > 7 {
+		freshTTL, staleTTL = onlineHistoryLongCacheTTL, onlineHistoryLongStaleTTL
+	}
+	cacheKey := fmt.Sprintf("online-history::%s::%p::%d::%d::%d", dbStorageIdentity(), singleton.OnlineHistoryShared, serverID, days, maxDays)
+	cached, err := onlineHistoryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineHistoryResponse, error) {
+		return buildServerOnlineHistory(server, serverID, days, maxDays, time.Now())
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Overlay O(1) live runtime status so online/offline transitions and last_active
+	// stay real-time even when historical sessions are served from cache.
+	out := *cached
 	now := time.Now()
+	runtime := server.RuntimeSnapshot()
+	effectiveLastActive := runtime.EffectiveLastActive(now)
+	out.CurrentlyOnline = (runtime.Reporting && !runtime.LastActive.IsZero() && now.Sub(runtime.LastActive) <= model.OnlineActiveWindow) || runtime.IsUDPAlive(now)
+	if !effectiveLastActive.IsZero() {
+		lastActiveUTC := effectiveLastActive.UTC()
+		out.LastActive = &lastActiveUTC
+	} else {
+		out.LastActive = nil
+	}
+	return &out, nil
+}
+
+func buildServerOnlineHistory(server *model.Server, serverID uint64, days, maxDays int, now time.Time) (*model.OnlineHistoryResponse, error) {
 	windowEnd := now
 	windowStart := model.OnlineHistoryWindowStart(now, days, singleton.Loc)
 
@@ -224,49 +248,6 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 		}
 	}
 
-	cacheKey := fmt.Sprintf("online-summary::%d::%d::%d::%s", days, maxDays, slotCount, serviceResponseCacheKey(c))
-	now := time.Now()
-
-	onlineSummaryCacheMu.RLock()
-	if cached, ok := onlineSummaryCache[cacheKey]; ok && now.Before(cached.expiresAt) {
-		onlineSummaryCacheMu.RUnlock()
-		return cached.resp, nil
-	}
-	onlineSummaryCacheMu.RUnlock()
-
-	v, err, _ := requestGroup.Do(cacheKey, func() (any, error) {
-		resp, err := buildServerOnlineSummary(c, days, maxDays, slotCount, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		onlineSummaryCacheMu.Lock()
-		if len(onlineSummaryCache) > 32 {
-			cutoff := time.Now()
-			for k, item := range onlineSummaryCache {
-				if cutoff.After(item.expiresAt) {
-					delete(onlineSummaryCache, k)
-				}
-			}
-		}
-		onlineSummaryCache[cacheKey] = cachedOnlineSummary{
-			resp:      resp,
-			expiresAt: time.Now().Add(onlineSummaryCacheTTL),
-		}
-		onlineSummaryCacheMu.Unlock()
-		return resp, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return v.(*model.OnlineSummaryResponse), nil
-}
-
-func buildServerOnlineSummary(c *gin.Context, days, maxDays, slotCount int, now time.Time) (*model.OnlineSummaryResponse, error) {
-	loc := singleton.Loc
-	if loc == nil {
-		loc = time.UTC
-	}
-
 	allServers := singleton.ServerShared.GetSortedList()
 	visibleServers := make([]*model.Server, 0, len(allServers))
 	visibleIDs := make([]uint64, 0, len(allServers))
@@ -275,6 +256,18 @@ func buildServerOnlineSummary(c *gin.Context, days, maxDays, slotCount int, now 
 			visibleServers = append(visibleServers, srv)
 			visibleIDs = append(visibleIDs, srv.ID)
 		}
+	}
+
+	cacheKey := fmt.Sprintf("online-summary::%s::%p::%d::%d::%d::%s", dbStorageIdentity(), singleton.OnlineHistoryShared, days, maxDays, slotCount, serviceResponseCacheKey(c))
+	return onlineSummaryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, onlineSummaryCacheTTL, onlineSummaryCacheStaleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineSummaryResponse, error) {
+		return buildServerOnlineSummary(visibleServers, visibleIDs, days, maxDays, slotCount, time.Now())
+	})
+}
+
+func buildServerOnlineSummary(visibleServers []*model.Server, visibleIDs []uint64, days, maxDays, slotCount int, now time.Time) (*model.OnlineSummaryResponse, error) {
+	loc := singleton.Loc
+	if loc == nil {
+		loc = time.UTC
 	}
 
 	windowStart := model.OnlineSummaryWindowStart(now, days, loc)

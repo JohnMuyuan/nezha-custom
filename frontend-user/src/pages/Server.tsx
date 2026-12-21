@@ -44,9 +44,11 @@ export default function Servers({
 	const { data: serviceData, error: serviceError } = useQuery({
 		queryKey: ["service"],
 		queryFn: () => fetchService(),
+		staleTime: 25_000,
 		refetchOnMount: true,
-		refetchOnWindowFocus: true,
-		refetchInterval: 10000,
+		refetchOnWindowFocus: false,
+		refetchInterval: 30_000,
+		refetchIntervalInBackground: false,
 		retry: false,
 	});
 	const hasServices =

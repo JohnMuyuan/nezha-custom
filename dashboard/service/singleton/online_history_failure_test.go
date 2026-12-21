@@ -16,11 +16,16 @@ func TestOnlineHistoryRetriesFailedHeartbeatImmediately(t *testing.T) {
 	start := time.Now().UTC().Truncate(time.Second)
 	r.RecordOnline(1, start)
 	id := r.open[1].id
+	// Keep session alive up to the report-path fallback persist threshold without sweeping.
+	r.RecordOnline(1, start.Add(25*time.Second))
+	r.RecordOnline(1, start.Add(50*time.Second))
+	r.RecordOnline(1, start.Add(75*time.Second))
 	require.NoError(t, DB.Exec(`CREATE TRIGGER reject_heartbeat BEFORE UPDATE OF last_active_at ON online_sessions BEGIN SELECT RAISE(ABORT, 'heartbeat failure'); END`).Error)
-	r.RecordOnline(1, start.Add(30*time.Second))
+	fallbackDue := start.Add(onlineReportFallbackPersistWindow)
+	r.RecordOnline(1, fallbackDue)
 	require.NoError(t, DB.Exec("DROP TRIGGER reject_heartbeat").Error)
-	r.RecordOnline(1, start.Add(31*time.Second))
-	require.True(t, getOnlineSession(t, id).LastActiveAt.Equal(start.Add(31*time.Second)))
+	r.RecordOnline(1, fallbackDue.Add(time.Second))
+	require.True(t, getOnlineSession(t, id).LastActiveAt.Equal(fallbackDue.Add(time.Second)))
 }
 
 func TestOnlineHistoryRetriesStartupReadBeforeNewReport(t *testing.T) {
@@ -244,10 +249,14 @@ func TestOnlineHistoryReportDoesNotWaitForAnotherServersWrite(t *testing.T) {
 	}()
 	<-writing
 
-	due := start.Add(model.OnlineActiveWindow)
+	// Keep server 1 alive up to the report-path fallback persist threshold.
+	r.RecordOnline(1, start.Add(25*time.Second))
+	r.RecordOnline(1, start.Add(50*time.Second))
+	r.RecordOnline(1, start.Add(75*time.Second))
+	due := start.Add(onlineReportFallbackPersistWindow)
 	reported := make(chan struct{})
 	go func() {
-		r.RecordOnline(1, start.Add(time.Second))
+		r.RecordOnline(1, start.Add(76*time.Second))
 		// Due for last_active_at: left to a later report while the writer is busy.
 		r.RecordOnline(1, due)
 		close(reported)
