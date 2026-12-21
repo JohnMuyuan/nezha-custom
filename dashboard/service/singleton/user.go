@@ -17,21 +17,31 @@ var (
 )
 
 func initUser() {
-	UserInfoMap = make(map[uint64]model.UserInfo)
-	AgentSecretToUserId = make(map[string]uint64)
+	ReloadUsersFromDB()
+	model.ServerOwnerLookup = lookupServerOwner
+}
 
+// ReloadUsersFromDB refreshes UserInfoMap and AgentSecretToUserId atomically
+// from SQLite so hot-synced standby credentials take effect without restart.
+func ReloadUsersFromDB() {
+	if DB == nil {
+		return
+	}
 	var users []model.User
 	DB.Find(&users)
 
-	// Backward compatibility for pre-user-scoped Agents. AgentSecretKey is a
-	// deployment-wide migration/master credential, so user 0 is intentionally
-	// not tenant-scoped. Do not remove this mapping until every legacy Agent has
-	// rotated to a per-user/per-Agent credential; doing so would disconnect them.
-	UserInfoMap[0] = model.UserInfo{
-		Role:        model.RoleAdmin,
-		AgentSecret: Conf.AgentSecretKey,
+	nextInfo := make(map[uint64]model.UserInfo, len(users)+1)
+	nextSecret := make(map[string]uint64, len(users)+1)
+
+	if Conf != nil {
+		nextInfo[0] = model.UserInfo{
+			Role:        model.RoleAdmin,
+			AgentSecret: Conf.AgentSecretKey,
+		}
+		if Conf.AgentSecretKey != "" {
+			nextSecret[Conf.AgentSecretKey] = 0
+		}
 	}
-	AgentSecretToUserId[Conf.AgentSecretKey] = 0
 
 	for _, u := range users {
 		if u.AgentSecret == "" {
@@ -41,15 +51,18 @@ func initUser() {
 			}
 		}
 
-		UserInfoMap[u.ID] = model.UserInfo{
+		nextInfo[u.ID] = model.UserInfo{
 			Role:        u.Role,
 			Username:    u.Username,
 			AgentSecret: u.AgentSecret,
 		}
-		AgentSecretToUserId[u.AgentSecret] = u.ID
+		nextSecret[u.AgentSecret] = u.ID
 	}
 
-	model.ServerOwnerLookup = lookupServerOwner
+	UserLock.Lock()
+	UserInfoMap = nextInfo
+	AgentSecretToUserId = nextSecret
+	UserLock.Unlock()
 }
 
 // lookupServerOwner resolves Server.UserID into a display-ready owner

@@ -224,6 +224,13 @@ func resolveWebAuthnRP(c *gin.Context) (rpID string, rpOrigins []string, rpDispl
 	}
 
 	rpID = strings.ToLower(stripHostPort(effectiveHost))
+	if singleton.Conf != nil && strings.TrimSpace(singleton.Conf.HA.PasskeyRPID) != "" {
+		configuredRPID := strings.ToLower(stripHostPort(singleton.Conf.HA.PasskeyRPID))
+		reqHostOnly := strings.ToLower(stripHostPort(reqHost))
+		if configuredRPID != "" && (reqHostOnly == "" || reqHostOnly == configuredRPID || strings.HasSuffix(reqHostOnly, "."+configuredRPID)) {
+			rpID = configuredRPID
+		}
+	}
 	scheme := "http"
 	if isHTTPSRequest(c) {
 		scheme = "https"

@@ -60,6 +60,62 @@ func NewServerClass() *ServerClass {
 	return sc
 }
 
+// HotSyncFromDB reconciles the in-memory ServerClass catalog against SQLite
+// after a Primary -> Standby sync without restarting or severing live agent
+// gRPC streams / emergency terminal sessions.
+func (s *ServerClass) HotSyncFromDB() {
+	if s == nil || DB == nil {
+		return
+	}
+	var rows []model.Server
+	if err := DB.Find(&rows).Error; err != nil {
+		log.Printf("NEZHA>> HA standby HotSyncFromDB failed: %v", err)
+		return
+	}
+
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	s.listMu.Lock()
+
+	present := make(map[uint64]struct{}, len(rows))
+	nextUUID := make(map[string]uint64, len(rows))
+	for i := range rows {
+		row := rows[i]
+		present[row.ID] = struct{}{}
+		nextUUID[row.UUID] = row.ID
+		if existing, ok := s.list[row.ID]; ok && existing != nil {
+			existing.SetUserID(row.UserID)
+			existing.Name = row.Name
+			existing.UUID = row.UUID
+			existing.Note = row.Note
+			existing.PublicNote = row.PublicNote
+			existing.DisplayIndex = row.DisplayIndex
+			existing.HideForGuest = row.HideForGuest
+			continue
+		}
+		inner := &model.Server{
+			Common:       row.Common,
+			Name:         row.Name,
+			UUID:         row.UUID,
+			Note:         row.Note,
+			PublicNote:   row.PublicNote,
+			DisplayIndex: row.DisplayIndex,
+			HideForGuest: row.HideForGuest,
+		}
+		model.InitServer(inner)
+		s.list[inner.ID] = inner
+	}
+	for id := range s.list {
+		if _, ok := present[id]; !ok {
+			delete(s.list, id)
+		}
+	}
+	s.uuidToID = nextUUID
+	s.listMu.Unlock()
+
+	s.sortList()
+}
+
 // restoredLastActiveTimes returns the last report time to restore for each
 // server. LastActive only lives in memory, so without it a server that has not
 // reported since the dashboard started would show no last report time at all.

@@ -70,7 +70,7 @@ func startUDPHeartbeatLoop(ctx context.Context) {
 	sendOnce := func() {
 		cfg := loadRuntimeConfig()
 		serverAddr := activeServerAddress(cfg)
-		if cfg == nil || cfg.DisableUDPHeartbeat || serverAddr == "" || cfg.ClientSecret == "" || cfg.UUID == "" {
+		if cfg == nil || cfg.DisableUDPHeartbeat || activeServerTLS(cfg) || serverAddr == "" || cfg.ClientSecret == "" || cfg.UUID == "" {
 			return
 		}
 		now := time.Now()

@@ -142,6 +142,9 @@ func (r *OnlineHistoryRecorder) flushClosing(serverID uint64) {
 // 每台服务器在一个在线窗口内至多新建一条会话：窗口内再次重连不落库，
 // 这段时间保持离线（不并入任何会话），窗口过后的下一次上报照常开启新会话。
 func (r *OnlineHistoryRecorder) RecordOnline(serverID uint64, at time.Time) {
+	if IsStandbyMode() {
+		return
+	}
 	at = at.UTC()
 	if r.observe(serverID, at) {
 		return
@@ -245,6 +248,12 @@ func (r *OnlineHistoryRecorder) ensureRestored() bool {
 // 结束时刻（at 与 lastPersist 的较大者）就此固定，后续上报不得覆盖；重试
 // 只为旧会话完成持久化，重连则开启新会话——断线后的离线间隔不得计作在线。
 func (r *OnlineHistoryRecorder) RecordOffline(serverID uint64, at time.Time) {
+	if IsStandbyMode() {
+		return
+	}
+	if HAGuardShared != nil && HAGuardShared.ProtectsOnlineHistory() {
+		return
+	}
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
 	// Disconnect may be the first event after startup storage recovers.
@@ -291,6 +300,12 @@ func (r *OnlineHistoryRecorder) closeSession(serverID uint64, rt *onlineSessionR
 // SweepStale 关闭超过在线窗口仍无状态上报的进行中会话。lastActiveFn 返回
 // 服务器的运行时最后活跃时间与是否存在。
 func (r *OnlineHistoryRecorder) SweepStale(now time.Time, lastActiveFn func(serverID uint64) (time.Time, bool)) {
+	if IsStandbyMode() {
+		return
+	}
+	if HAGuardShared != nil && HAGuardShared.ProtectsOnlineHistory() {
+		return
+	}
 	// Never call the runtime observer while holding dbMu or mu: reports acquire the
 	// runtime lease before these. Snapshot identities, then revalidate them.
 	r.dbMu.Lock()

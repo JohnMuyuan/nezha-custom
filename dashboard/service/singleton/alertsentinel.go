@@ -67,9 +67,12 @@ func CopyCycleTransferStats() map[uint64]model.CycleTransferStats {
 }
 
 type alertDeliveryEntry struct {
-	cancel chan struct{}
-	done   chan struct{}
-	sendCh chan struct{} // one-slot lock shared by successive deliveries of one alert/server pair
+	cancel    chan struct{}
+	done      chan struct{}
+	sendCh    chan struct{} // one-slot lock shared by successive deliveries of one alert/server pair
+	startedAt time.Time
+	isOffline bool
+	phase     alertDeliveryPhase
 }
 
 type alertDeliveryPhase uint8
@@ -94,6 +97,26 @@ func cancelAlertDeliveriesForServers(serverIDs []uint64) {
 	for alertID, byServer := range alertDeliveries {
 		for _, serverID := range serverIDs {
 			if entry := byServer[serverID]; entry != nil {
+				close(entry.cancel)
+				delete(byServer, serverID)
+			}
+		}
+		if len(byServer) == 0 {
+			delete(alertDeliveries, alertID)
+		}
+	}
+}
+
+// cancelRecentOfflineAlertDeliveries aborts in-flight offline incident retries
+// started within window when the HA storm circuit breaker trips, preventing a
+// flood of queued false-positive offline notices once the master reconnects.
+func cancelRecentOfflineAlertDeliveries(window time.Duration) {
+	cutoff := time.Now().Add(-window)
+	alertDeliveryMu.Lock()
+	defer alertDeliveryMu.Unlock()
+	for alertID, byServer := range alertDeliveries {
+		for serverID, entry := range byServer {
+			if entry != nil && entry.isOffline && entry.phase == alertDeliveryIncident && !entry.startedAt.Before(cutoff) {
 				close(entry.cancel)
 				delete(byServer, serverID)
 			}
@@ -145,7 +168,21 @@ func startAlertDelivery(alert *model.AlertRule, server *model.Server, message, m
 		close(old.cancel)
 		sendCh = old.sendCh
 	}
-	entry := &alertDeliveryEntry{cancel: make(chan struct{}), done: make(chan struct{}), sendCh: sendCh}
+	isOfflineOnly := len(alert.Rules) > 0
+	for _, r := range alert.Rules {
+		if !r.IsOfflineRule() {
+			isOfflineOnly = false
+			break
+		}
+	}
+	entry := &alertDeliveryEntry{
+		cancel:    make(chan struct{}),
+		done:      make(chan struct{}),
+		sendCh:    sendCh,
+		startedAt: time.Now(),
+		isOffline: isOfflineOnly,
+		phase:     phase,
+	}
 	alertDeliveries[alert.ID][server.ID] = entry
 	alertDeliveryMu.Unlock()
 
@@ -301,9 +338,15 @@ func OnDeleteAlert(id []uint64) {
 
 // checkStatus 检查报警规则并发送报警
 func checkStatus() {
+	if IsStandbyMode() {
+		return
+	}
 	AlertsLock.RLock()
 	defer AlertsLock.RUnlock()
 	m := ServerShared.GetList()
+	if HAGuardShared != nil {
+		HAGuardShared.ObserveFleetTick(m, time.Now())
+	}
 
 	for _, alert := range Alerts {
 		// 跳过未启用
@@ -399,6 +442,11 @@ func checkStatusForServer(alert *model.AlertRule, server *model.Server) {
 
 	// 本次未通过检查
 	if !passed {
+		if !metricRule && HAGuardShared != nil {
+			if suppressed, _ := HAGuardShared.SuppressesOfflineAlerts(); suppressed {
+				return
+			}
+		}
 		newIncident := alertsPrevState[alert.ID][server.ID] != _RuleCheckFail
 		if newIncident {
 			alertsPrevState[alert.ID][server.ID] = _RuleCheckFail

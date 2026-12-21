@@ -16,6 +16,7 @@ import {
     stopAgentRelayNode,
     upsertAgentRelayNode,
 } from "@/api/agent-relay"
+import { HAControlPanel } from "@/components/ha-control-panel"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -531,6 +532,8 @@ export default function AgentRelayPage() {
                     </CardHeader>
                 </Card>
             </div>
+
+            <HAControlPanel />
 
             <section className="space-y-3">
                 <div className="flex items-center justify-between">

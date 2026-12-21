@@ -289,55 +289,60 @@ func run() {
 	defer udpCancel()
 	go startUDPHeartbeatLoop(udpCtx)
 
-	retry := func() {
+	retryWithDelay := func(wait time.Duration) {
 		initialized = false
 		if conn != nil {
 			conn.Close()
 		}
-		time.Sleep(delayWhenError)
+		if wait > 0 {
+			time.Sleep(wait)
+		}
 		println("Try to reconnect ...")
 	}
 
-	var consecutivePrimaryFailures int
-	var lastPrimaryServer string
+	var selector failoverSelector
 
 	for {
-		connectionConfig := loadConnectionConfigTuple()
-		if connectionConfig.Server != lastPrimaryServer {
-			lastPrimaryServer = connectionConfig.Server
-			consecutivePrimaryFailures = 0
-		}
-		useFallback := false
-		if consecutivePrimaryFailures >= fallbackPrimaryFailureThreshold {
-			if fb, ok := connectionConfig.withFallback(loadRuntimeConfig()); ok {
-				printf("主地址 %s 连续失败 %d 次，尝试切换至备用地址 %s", connectionConfig.Server, consecutivePrimaryFailures, fb.Server)
-				connectionConfig = fb
-				useFallback = true
-				consecutivePrimaryFailures = 0
-			}
-		}
-		if useFallback {
-			setActiveServerOverride(connectionConfig.Server)
+		runtimeCfg := loadRuntimeConfig()
+		primaryConfig := loadConnectionConfigTuple()
+		candidates := buildFailoverCandidates(primaryConfig, runtimeCfg)
+		selected := selector.selectCandidate(candidates)
+		connectionConfig := selected.Tuple
+
+		if selected.IsPrimary {
+			setActiveServerTransport("", connectionConfig.TLS)
 		} else {
-			setActiveServerOverride("")
+			role := "备用中转"
+			if selected.IsStandby {
+				role = "应急备胎母鸡"
+			}
+			printf("主地址 %s 暂不可用，切换至%s %s", primaryConfig.Server, role, connectionConfig.Server)
+			setActiveServerTransport(connectionConfig.Server, connectionConfig.TLS)
+		}
+
+		nextWait := delayWhenError
+		onConnectFail := func() time.Duration {
+			if selector.recordConnectFailure(candidates) {
+				return failoverFastRetryDelay
+			}
+			return delayWhenError
 		}
 
 		conn, err = grpc.NewClient(connectionConfig.Server, connectionConfig.dialOptions()...)
 		if err != nil {
 			printf("与面板建立连接失败: %v", err)
-			if !useFallback {
-				consecutivePrimaryFailures++
-			}
-			retry()
+			retryWithDelay(onConnectFail())
 			continue
 		}
 		client = pb.NewNezhaServiceClient(conn)
 		printf("Connection to %s established", connectionConfig.Server)
 		session := newConnectionSession(context.Background())
-		reconnectSession := func(cause error) {
+		reconnectSession := func(cause error, wait time.Duration) {
 			graceContext, cancelGrace := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancelGrace()
-			reconnectAfterSessionExit(session, sessionShutdown{graceContext: graceContext, cause: cause}, retry)
+			reconnectAfterSessionExit(session, sessionShutdown{graceContext: graceContext, cause: cause}, func() {
+				retryWithDelay(wait)
+			})
 		}
 
 		config := loadRuntimeConfig()
@@ -349,10 +354,7 @@ func run() {
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
 			cancel()
-			if !useFallback {
-				consecutivePrimaryFailures++
-			}
-			reconnectSession(err)
+			reconnectSession(err, onConnectFail())
 			continue
 		}
 		cancel()
@@ -365,10 +367,7 @@ func run() {
 		tasks, err := client.RequestTask(session.requestTaskContext)
 		if err != nil {
 			printf("请求任务失败: %v", err)
-			if !useFallback {
-				consecutivePrimaryFailures++
-			}
-			reconnectSession(err)
+			reconnectSession(err, onConnectFail())
 			continue
 		}
 		requestSession := session.bindRequestTask(tasks)
@@ -377,19 +376,40 @@ func run() {
 		reportSession, err := openReportState(session, client)
 		if err != nil {
 			printf("上报状态信息失败: %v", err)
-			if !useFallback {
-				consecutivePrimaryFailures++
-			}
-			reconnectSession(err)
+			reconnectSession(err, onConnectFail())
 			continue
 		}
-		consecutivePrimaryFailures = 0
+		selector.recordConnected()
 		session.startDaemon(func() { reportStateDaemon(reportSession, session.signalExit) })
 
+		// 处于备用中转或应急备胎母鸡期间，低频探测主面板健康状态；连续恢复且无活跃终端时自动平滑回切
+		if !selected.IsPrimary {
+			primaryProbeTarget := primaryConfig
+			session.startDaemon(func() {
+				startPrimaryRecoveryProbe(
+					session.streamContext,
+					primaryProbeInterval,
+					primaryProbeSuccessThreshold,
+					func(probeCtx context.Context) bool {
+						return probePrimaryHealth(probeCtx, primaryProbeTarget)
+					},
+					func() bool {
+						return session.longLivedStreamTasks.activeCount() > 0
+					},
+					func() {
+						printf("主面板 %s 连续探活成功，自动平滑回切主面板", primaryProbeTarget.Server)
+						session.signalExit(errPrimaryRecovered)
+					},
+				)
+			})
+		}
+
 		shutdownCause := error(context.Canceled)
+		reloaded := false
 		select {
 		case <-reloadSigChan:
 			println("Reloading...")
+			reloaded = true
 		case <-session.streamContext.Done():
 			println("Worker exit...")
 			shutdownCause = context.Cause(session.streamContext)
@@ -398,7 +418,11 @@ func run() {
 			shutdownCause = context.Cause(session.exitContext)
 		}
 
-		reconnectSession(shutdownCause)
+		selector.recordSessionEnded(shutdownCause, reloaded)
+		if reloaded || errors.Is(shutdownCause, errPrimaryRecovered) {
+			nextWait = 0
+		}
+		reconnectSession(shutdownCause, nextWait)
 	}
 }
 

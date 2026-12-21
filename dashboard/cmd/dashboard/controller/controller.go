@@ -88,6 +88,8 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	// 所有 /api/v1 请求体统一限长：ShouldBindJSON 会完整读取请求体
 	// （GHSA-8fgr-wx8p-v6q7）。
 	api := r.Group("api/v1", restRequestBodyLimitMiddleware(restAPIRequestMaxBodyBytes))
+	api.GET("/health", getHAHealth)
+	api.POST("/ha/standby-sync", receiveStandbySync)
 	api.POST("/login", authMiddleware.LoginHandler)
 	api.GET("/auth/policy", commonHandler(getAuthPolicy))
 	api.POST("/passkey/login/begin", commonHandler(passkeyLoginBegin))
@@ -293,6 +295,14 @@ func routers(r *gin.Engine, frontendDist fs.FS) {
 	agentRelayGroup.POST("/routes/:server_id", adminHandler(applyAgentRelayRoute))
 	agentRelayGroup.DELETE("/routes/:server_id", adminHandler(deleteAgentRelayRoute))
 	agentRelayGroup.GET("/routes/:server_id/manual-script", adminHandler(getAgentRelayManualScript))
+
+	haGroup := auth.Group("/ha", patForbidden, restScopeMiddleware(model.ScopeAdminAll))
+	haGroup.GET("/status", adminHandler(getHAStatus))
+	haGroup.PUT("/config", adminHandler(updateHAConfig))
+	haGroup.POST("/sync-now", adminHandler(triggerStandbySyncNow))
+	haGroup.POST("/self-check", adminHandler(triggerHASelfCheckNow))
+	haGroup.POST("/push-fallbacks", adminHandler(pushHAFallbackPool))
+	haGroup.GET("/standby-bootstrap", adminHandler(getStandbyBootstrapGuide))
 
 	registerFrontendRoutes(auth)
 

@@ -816,28 +816,125 @@ func (ar *AgentRelayClass) StopNode(ctx context.Context, nodeID uint64, remove, 
 	return ar.buildNodeView(node, ar.countRelayClients(node.ID)), nil
 }
 
+type haFallbackSpec struct {
+	Server      string
+	TLS         bool
+	InsecureTLS bool
+	Standby     bool
+}
+
 type clientTargetParams struct {
-	server            string
-	tls               bool
-	insecureTLS       bool
-	disableUDP        bool
-	fallbackServer    string
-	fallbackTLS       bool
-	fallbackInsecure  bool
-	wantDirect        bool
-	relayNode         *model.AgentRelayNode
-	summary           string
+	server           string
+	tls              bool
+	insecureTLS      bool
+	disableUDP       bool
+	fallbackServer   string
+	fallbackTLS      bool
+	fallbackInsecure bool
+	fallbackServers  []haFallbackSpec
+	wantDirect       bool
+	relayNode        *model.AgentRelayNode
+	summary          string
+}
+
+// BuildFailoverPoolForServer constructs the ordered multi-relay + standby
+// failover list for a given server, excluding its own primary endpoint and
+// excluding the server itself if it is a relay node.
+func (ar *AgentRelayClass) BuildFailoverPoolForServer(serverID uint64, primaryEndpoint string) []haFallbackSpec {
+	directAddr, directTLS := defaultDirectEndpoint()
+	seen := map[string]struct{}{}
+	if p := strings.ToLower(strings.TrimSpace(primaryEndpoint)); p != "" {
+		seen[p] = struct{}{}
+	}
+	out := make([]haFallbackSpec, 0, 4)
+	add := func(spec haFallbackSpec) {
+		spec.Server = strings.TrimSpace(spec.Server)
+		if spec.Server == "" {
+			return
+		}
+		key := strings.ToLower(spec.Server)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, spec)
+	}
+
+	// If primary is a relay (not direct), keep direct master first in fallback order
+	if !strings.EqualFold(strings.TrimSpace(primaryEndpoint), strings.TrimSpace(directAddr)) {
+		add(haFallbackSpec{Server: directAddr, TLS: directTLS})
+	}
+
+	// Append all enabled & active relay nodes (excluding this server itself)
+	if DB != nil {
+		var nodes []model.AgentRelayNode
+		if err := DB.Where("enabled = ? AND status = ?", true, model.RelayNodeStatusActive).Order("id ASC").Find(&nodes).Error; err == nil {
+			for _, n := range nodes {
+				if n.ServerID == serverID {
+					continue
+				}
+				ep := net.JoinHostPort(n.PublicHost, strconv.Itoa(n.ListenPort))
+				useTLS := n.Mode == model.RelayModeTLS
+				add(haFallbackSpec{
+					Server:      ep,
+					TLS:         useTLS,
+					InsecureTLS: useTLS,
+					Standby:     false,
+				})
+			}
+		}
+	}
+
+	// Append Standby emergency dashboard last so relays are tried before failing over to Standby
+	if Conf != nil && strings.TrimSpace(Conf.HA.StandbyAgentEndpoint) != "" {
+		add(haFallbackSpec{
+			Server:      strings.TrimSpace(Conf.HA.StandbyAgentEndpoint),
+			TLS:         Conf.HA.StandbyAgentTLS,
+			InsecureTLS: Conf.HA.StandbyAgentInsecure,
+			Standby:     true,
+		})
+	}
+	return out
+}
+
+func formatFallbackServersYAML(specs []haFallbackSpec) string {
+	if len(specs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("fallback_servers:\n")
+	for _, s := range specs {
+		fmt.Fprintf(&b, "  - server: %q\n", s.Server)
+		if s.TLS {
+			b.WriteString("    tls: true\n")
+		}
+		if s.InsecureTLS {
+			b.WriteString("    insecure_tls: true\n")
+		}
+		if s.Standby {
+			b.WriteString("    standby: true\n")
+		}
+	}
+	return b.String()
 }
 
 func (ar *AgentRelayClass) resolveClientTarget(serverID uint64, relayNodeID *uint64) (clientTargetParams, error) {
 	directAddr, directTLS := defaultDirectEndpoint()
 	if relayNodeID == nil || *relayNodeID == 0 {
-		return clientTargetParams{
-			server:     directAddr,
-			tls:        directTLS,
-			wantDirect: true,
-			summary:    fmt.Sprintf("直连母鸡 %s", directAddr),
-		}, nil
+		pool := ar.BuildFailoverPoolForServer(serverID, directAddr)
+		p := clientTargetParams{
+			server:          directAddr,
+			tls:             directTLS,
+			fallbackServers: pool,
+			wantDirect:      true,
+			summary:         fmt.Sprintf("直连母鸡 %s", directAddr),
+		}
+		if len(pool) > 0 {
+			p.fallbackServer = pool[0].Server
+			p.fallbackTLS = pool[0].TLS
+			p.fallbackInsecure = pool[0].InsecureTLS
+		}
+		return p, nil
 	}
 	node, err := ar.getNode(*relayNodeID)
 	if err != nil {
@@ -852,11 +949,12 @@ func (ar *AgentRelayClass) resolveClientTarget(serverID uint64, relayNodeID *uin
 	}
 	endpoint := net.JoinHostPort(node.PublicHost, strconv.Itoa(node.ListenPort))
 	p := clientTargetParams{
-		server:         endpoint,
-		fallbackServer: directAddr,
-		fallbackTLS:    directTLS,
-		wantDirect:     false,
-		relayNode:      node,
+		server:          endpoint,
+		fallbackServer:  directAddr,
+		fallbackTLS:     directTLS,
+		fallbackServers: ar.BuildFailoverPoolForServer(serverID, endpoint),
+		wantDirect:      false,
+		relayNode:       node,
 	}
 	if node.Mode == model.RelayModeTLS {
 		p.tls = true
@@ -1316,6 +1414,7 @@ echo "ROUTE_SWITCH_DISPATCHED|${NONCE}"
 `, nonce, relayWatchdogSeconds, relayWatchdogSeconds, relayWatchdogSeconds)
 	}
 
+	fallbackBlock := formatFallbackServersYAML(p.fallbackServers)
 	return fmt.Sprintf(`set -eu
 NEW_SERVER='%s'
 PROBE_HOST='%s'
@@ -1326,6 +1425,10 @@ NEW_DISABLE_UDP='%s'
 FB_SERVER='%s'
 FB_TLS='%s'
 FB_INSECURE='%s'
+FB_LIST_FILE="/tmp/.nezha-fb-list.$$"
+cat > "$FB_LIST_FILE" <<'FBLIST'
+%sFBLIST
+trap 'rm -f "$FB_LIST_FILE"' EXIT
 
 CFG=""
 if command -v systemctl >/dev/null 2>&1; then
@@ -1375,6 +1478,11 @@ write_cfg() {
     '
     function setk(k, v) { print k ": " v; seen[k]=1 }
     function q(v) { return "\"" v "\"" }
+    in_fblist {
+      if ($0 ~ /^[[:space:]]+-/ || $0 ~ /^[[:space:]]+[a-z_]+:/) next
+      in_fblist = 0
+    }
+    /^[[:space:]]*fallback_servers[[:space:]]*:/ { in_fblist = 1; next }
     /^[[:space:]]*server[[:space:]]*:/ { setk("server", q(srv)); next }
     /^[[:space:]]*tls[[:space:]]*:/ { setk("tls", tls); next }
     /^[[:space:]]*insecure_tls[[:space:]]*:/ { setk("insecure_tls", ins); next }
@@ -1395,8 +1503,240 @@ write_cfg() {
       }
     }
     ' "$target" > "$tmp"
+  if [ -s "$FB_LIST_FILE" ]; then
+    cat "$FB_LIST_FILE" >> "$tmp"
+  fi
   chmod 0600 "$tmp"
   mv -f "$tmp" "$target"
 }
-%s`, p.server, targetHost, targetPort, boolStr(p.tls), boolStr(p.insecureTLS), boolStr(p.disableUDP), p.fallbackServer, boolStr(p.fallbackTLS), boolStr(p.fallbackInsecure), tail)
+%s`, p.server, targetHost, targetPort, boolStr(p.tls), boolStr(p.insecureTLS), boolStr(p.disableUDP), p.fallbackServer, boolStr(p.fallbackTLS), boolStr(p.fallbackInsecure), fallbackBlock, tail)
+}
+
+func buildFallbackPoolOnlyUpdateScript(specs []haFallbackSpec) string {
+	fbBlock := formatFallbackServersYAML(specs)
+	firstServer, firstTLS, firstInsecure := "", "false", "false"
+	if len(specs) > 0 {
+		firstServer = specs[0].Server
+		if specs[0].TLS {
+			firstTLS = "true"
+		}
+		if specs[0].InsecureTLS {
+			firstInsecure = "true"
+		}
+	}
+	return fmt.Sprintf(`set -eu
+FB_SERVER='%s'
+FB_TLS='%s'
+FB_INSECURE='%s'
+FB_LIST_FILE="/tmp/.nezha-ha-fb.$$"
+cat > "$FB_LIST_FILE" <<'FBLIST'
+%sFBLIST
+trap 'rm -f "$FB_LIST_FILE"' EXIT
+
+CFG=""
+if command -v systemctl >/dev/null 2>&1; then
+  CFG="$(systemctl cat nezha-agent 2>/dev/null | grep -E 'ExecStart=' | grep -oE -- '-c[ =]+"?[^"[:space:]]+' | head -n1 | sed -E 's/^-c[ =]+"?//' || true)"
+fi
+if [ -z "$CFG" ] || [ ! -f "$CFG" ]; then
+  for p in /opt/nezha/agent/config.yml /etc/nezha-agent/config.yml /opt/nezha/agent/config.yaml; do
+    if [ -f "$p" ]; then CFG="$p"; break; fi
+  done
+fi
+if [ -z "$CFG" ] || [ ! -f "$CFG" ]; then
+  echo "HA_FB_ERR=未找到 nezha-agent 配置文件"
+  exit 1
+fi
+cp -af "$CFG" "${CFG}.ha.bak" 2>/dev/null || cp -f "$CFG" "${CFG}.ha.bak"
+chmod 0600 "${CFG}.ha.bak" 2>/dev/null || true
+
+TMP="${CFG}.ha.tmp.$$"
+awk \
+  -v fbs="$FB_SERVER" \
+  -v fbt="$FB_TLS" \
+  -v fbi="$FB_INSECURE" \
+  '
+  function q(v) { return "\"" v "\"" }
+  in_fblist {
+    if ($0 ~ /^[[:space:]]+-/ || $0 ~ /^[[:space:]]+[a-z_]+:/) next
+    in_fblist = 0
+  }
+  /^[[:space:]]*fallback_servers[[:space:]]*:/ { in_fblist = 1; next }
+  /^[[:space:]]*fallback_server[[:space:]]*:/ { next }
+  /^[[:space:]]*fallback_tls[[:space:]]*:/ { next }
+  /^[[:space:]]*fallback_insecure_tls[[:space:]]*:/ { next }
+  { print }
+  END {
+    if (fbs != "") {
+      print "fallback_server: " q(fbs)
+      print "fallback_tls: " fbt
+      print "fallback_insecure_tls: " fbi
+    }
+  }
+  ' "$CFG" > "$TMP"
+if [ -s "$FB_LIST_FILE" ]; then
+  cat "$FB_LIST_FILE" >> "$TMP"
+fi
+chmod 0600 "$TMP"
+mv -f "$TMP" "$CFG"
+
+# 延迟 1 秒在后台重启 agent，确保本条 RPC 回执先安全返回面板
+RESTART_CMD='sleep 1; if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl restart nezha-agent; elif command -v rc-service >/dev/null 2>&1 && [ -x /etc/init.d/nezha-agent ]; then rc-service nezha-agent restart; elif command -v service >/dev/null 2>&1 && [ -x /etc/init.d/nezha-agent ]; then service nezha-agent restart; fi'
+if command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemd-run --collect --no-block /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 || true
+elif command -v setsid >/dev/null 2>&1; then
+  setsid /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 </dev/null &
+else
+  nohup /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 </dev/null &
+fi
+echo "HA_FB_OK"
+`, firstServer, firstTLS, firstInsecure, fbBlock)
+}
+
+// PushFailoverPoolToAll atomically updates fallback_servers on selected (or all
+// online Linux) servers without modifying their primary server endpoint.
+func (ar *AgentRelayClass) PushFailoverPoolToAll(ctx context.Context, serverIDs []uint64) (model.HAFallbackPushResult, error) {
+	if DB == nil || ServerShared == nil || AIOpsShared == nil {
+		return model.HAFallbackPushResult{}, errors.New("服务端未就绪")
+	}
+
+	var activeNodes []model.AgentRelayNode
+	_ = DB.Where("enabled = ? AND status = ?", true, model.RelayNodeStatusActive).Order("id ASC").Find(&activeNodes).Error
+	nodeByID := make(map[uint64]model.AgentRelayNode, len(activeNodes))
+	relayAddrs := make([]string, 0, len(activeNodes))
+	for _, n := range activeNodes {
+		nodeByID[n.ID] = n
+		relayAddrs = append(relayAddrs, net.JoinHostPort(n.PublicHost, strconv.Itoa(n.ListenPort)))
+	}
+	standbyAddr := ""
+	if Conf != nil {
+		standbyAddr = strings.TrimSpace(Conf.HA.StandbyAgentEndpoint)
+	}
+	if len(relayAddrs) == 0 && standbyAddr == "" {
+		return model.HAFallbackPushResult{}, errors.New("尚未配置活跃的中转节点或应急备胎接入地址，无需下发")
+	}
+
+	var routes []model.AgentRelayRoute
+	_ = DB.Find(&routes).Error
+	routeByServer := make(map[uint64]*uint64, len(routes))
+	for _, r := range routes {
+		if r.RelayNodeID != nil {
+			id := *r.RelayNodeID
+			routeByServer[r.ServerID] = &id
+		}
+	}
+
+	directAddr, _ := defaultDirectEndpoint()
+	var targets []*model.Server
+	if len(serverIDs) > 0 {
+		for _, id := range serverIDs {
+			if srv, ok := ServerShared.Get(id); ok && srv != nil {
+				targets = append(targets, srv)
+			}
+		}
+	} else {
+		list := ServerShared.GetList()
+		targets = make([]*model.Server, 0, len(list))
+		for _, srv := range list {
+			if srv != nil {
+				targets = append(targets, srv)
+			}
+		}
+		slices.SortFunc(targets, func(a, b *model.Server) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+	}
+
+	result := model.HAFallbackPushResult{
+		Total:       len(targets),
+		StandbyAddr: standbyAddr,
+		RelayAddrs:  relayAddrs,
+		Items:       make([]model.HAFallbackPushItem, len(targets)),
+	}
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for idx, srv := range targets {
+		wg.Add(1)
+		go func(i int, s *model.Server) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			item := model.HAFallbackPushItem{
+				ServerID:   s.ID,
+				ServerName: s.Name,
+			}
+			snap := s.RuntimeSnapshot()
+			if snap.Host != nil && strings.Contains(strings.ToLower(snap.Host.Platform), "windows") {
+				item.Skipped = true
+				item.Message = "Windows 节点已跳过"
+				result.Items[i] = item
+				return
+			}
+			if s.GetTaskStream() == nil {
+				item.Skipped = true
+				item.Message = "当前离线，未下发"
+				result.Items[i] = item
+				return
+			}
+
+			primaryEndpoint := directAddr
+			if rid := routeByServer[s.ID]; rid != nil {
+				if rn, ok := nodeByID[*rid]; ok {
+					primaryEndpoint = net.JoinHostPort(rn.PublicHost, strconv.Itoa(rn.ListenPort))
+				}
+			}
+			pool := ar.BuildFailoverPoolForServer(s.ID, primaryEndpoint)
+			if len(pool) == 0 {
+				item.Skipped = true
+				item.Message = "无额外备用地址可下发"
+				result.Items[i] = item
+				return
+			}
+			for _, ep := range pool {
+				label := ep.Server
+				if ep.Standby {
+					label += " [备胎]"
+				}
+				item.Endpoints = append(item.Endpoints, label)
+			}
+
+			AIOpsShared.RecordPanelAdminActivity(s.ID, "高可用容灾面板", fmt.Sprintf("下发多路备用池（%d 个候选）", len(pool)))
+			script := buildFallbackPoolOnlyUpdateScript(pool)
+			cmdCtx, cancel := context.WithTimeout(ctx, relayCmdTimeout)
+			out, okExec, cmdErr := AIOpsShared.DispatchAgentCommand(cmdCtx, s, wrapCommandForAgent(s, script))
+			cancel()
+
+			if cmdErr != nil || !okExec || !strings.Contains(out, "HA_FB_OK") {
+				msg := strings.TrimSpace(out)
+				if cmdErr != nil {
+					msg = cmdErr.Error()
+				}
+				if msg == "" {
+					msg = "下发失败"
+				}
+				if len(msg) > 220 {
+					msg = msg[:220] + "..."
+				}
+				item.Message = msg
+			} else {
+				item.Success = true
+				item.Message = fmt.Sprintf("已写入 %d 个备用/备胎地址并平滑重载", len(pool))
+			}
+			result.Items[i] = item
+		}(idx, srv)
+	}
+	wg.Wait()
+
+	for _, it := range result.Items {
+		switch {
+		case it.Success:
+			result.Succeeded++
+		case it.Skipped:
+			result.Skipped++
+		default:
+			result.Failed++
+		}
+	}
+	return result, nil
 }

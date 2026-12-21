@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"log"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nezhahq/agent/model"
+	"github.com/nezhahq/agent/pkg/monitor"
+	pb "github.com/nezhahq/agent/proto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -33,9 +37,20 @@ func loadConnectionConfigTuple() connectionConfigTuple {
 	}
 }
 
-const fallbackPrimaryFailureThreshold = 3
+const (
+	fallbackPrimaryFailureThreshold = 2
+	failoverFastRetryDelay          = 3 * time.Second
+	primaryProbeInterval            = 30 * time.Second
+	primaryProbeTimeout             = 8 * time.Second
+	primaryProbeSuccessThreshold    = 2
+)
 
-var activeServerOverride atomic.Pointer[string]
+var (
+	errPrimaryRecovered = errors.New("primary dashboard recovered")
+
+	activeServerOverride atomic.Pointer[string]
+	activeServerIsTLS    atomic.Bool
+)
 
 func setActiveServerOverride(addr string) {
 	addr = strings.TrimSpace(addr)
@@ -46,6 +61,21 @@ func setActiveServerOverride(addr string) {
 	activeServerOverride.Store(&addr)
 }
 
+func setActiveServerTransport(addr string, useTLS bool) {
+	setActiveServerOverride(addr)
+	activeServerIsTLS.Store(useTLS)
+}
+
+func activeServerTLS(cfg *model.AgentConfig) bool {
+	if activeServerOverride.Load() != nil {
+		return activeServerIsTLS.Load()
+	}
+	if cfg == nil {
+		return false
+	}
+	return cfg.TLS
+}
+
 func activeServerAddress(cfg *model.AgentConfig) string {
 	if override := activeServerOverride.Load(); override != nil && *override != "" {
 		return *override
@@ -54,6 +84,197 @@ func activeServerAddress(cfg *model.AgentConfig) string {
 		return ""
 	}
 	return strings.TrimSpace(cfg.Server)
+}
+
+type failoverCandidate struct {
+	Tuple     connectionConfigTuple
+	IsPrimary bool
+	IsStandby bool
+}
+
+// buildFailoverCandidates returns an ordered, deduplicated failover ladder:
+//  1. Primary server (direct or configured primary relay)
+//  2. Legacy fallback_server (if configured)
+//  3. Non-standby fallback_servers (multi-relay failover pool)
+//  4. Standby fallback_servers (emergency standby dashboard, tried last)
+func buildFailoverCandidates(primary connectionConfigTuple, cfg *model.AgentConfig) []failoverCandidate {
+	primaryAddr := strings.TrimSpace(primary.Server)
+	primary.Server = primaryAddr
+	out := []failoverCandidate{{Tuple: primary, IsPrimary: true}}
+	if cfg == nil {
+		return out
+	}
+	seen := map[string]struct{}{}
+	if primaryAddr != "" {
+		seen[strings.ToLower(primaryAddr)] = struct{}{}
+	}
+	addEndpoint := func(server string, useTLS, insecureTLS, standby bool) {
+		server = strings.TrimSpace(server)
+		if server == "" {
+			return
+		}
+		key := strings.ToLower(server)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, failoverCandidate{
+			Tuple: connectionConfigTuple{
+				Server:      server,
+				TLS:         useTLS,
+				InsecureTLS: insecureTLS,
+				Auth:        model.NewAuthHandler(cfg.ClientSecret, cfg.UUID, useTLS),
+			},
+			IsPrimary: false,
+			IsStandby: standby,
+		})
+	}
+
+	if cfg.FallbackServer != "" {
+		addEndpoint(cfg.FallbackServer, cfg.FallbackTLS, cfg.FallbackInsecureTLS, false)
+	}
+	for _, ep := range cfg.FallbackServers {
+		if !ep.Standby {
+			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, false)
+		}
+	}
+	for _, ep := range cfg.FallbackServers {
+		if ep.Standby {
+			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, true)
+		}
+	}
+	return out
+}
+
+type failoverSelector struct {
+	primaryServer   string
+	candidateIndex  int
+	primaryFailures int
+}
+
+func (f *failoverSelector) selectCandidate(candidates []failoverCandidate) failoverCandidate {
+	if len(candidates) == 0 {
+		return failoverCandidate{}
+	}
+	primaryAddr := candidates[0].Tuple.Server
+	if f.primaryServer != primaryAddr {
+		f.primaryServer = primaryAddr
+		f.candidateIndex = 0
+		f.primaryFailures = 0
+	}
+	if f.candidateIndex < 0 || f.candidateIndex >= len(candidates) {
+		f.candidateIndex = 0
+	}
+	return candidates[f.candidateIndex]
+}
+
+// recordConnectFailure advances the failover ladder and returns whether the
+// caller should use the short retry delay when switching to a backup endpoint.
+func (f *failoverSelector) recordConnectFailure(candidates []failoverCandidate) (fastSwitch bool) {
+	if len(candidates) <= 1 {
+		f.candidateIndex = 0
+		f.primaryFailures++
+		return false
+	}
+	if f.candidateIndex == 0 {
+		f.primaryFailures++
+		if f.primaryFailures >= fallbackPrimaryFailureThreshold {
+			f.candidateIndex = 1
+			f.primaryFailures = 0
+			return true
+		}
+		return false
+	}
+	f.candidateIndex++
+	if f.candidateIndex >= len(candidates) {
+		f.candidateIndex = 0
+		f.primaryFailures = 0
+		return false
+	}
+	return true
+}
+
+func (f *failoverSelector) recordConnected() {
+	f.primaryFailures = 0
+}
+
+// recordSessionEnded handles an established session disconnecting.
+// On planned primary recovery or reload it resets cleanly to primary;
+// on unexpected secondary drop it tries primary first before cycling backups.
+func (f *failoverSelector) recordSessionEnded(cause error, reloaded bool) {
+	if reloaded || errors.Is(cause, errPrimaryRecovered) {
+		f.candidateIndex = 0
+		f.primaryFailures = 0
+		return
+	}
+	if f.candidateIndex > 0 {
+		f.candidateIndex = 0
+		f.primaryFailures = fallbackPrimaryFailureThreshold - 1
+	}
+}
+
+func probePrimaryHealth(ctx context.Context, primary connectionConfigTuple) bool {
+	if strings.TrimSpace(primary.Server) == "" {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, primaryProbeTimeout)
+	defer cancel()
+
+	probeConn, err := grpc.NewClient(primary.Server, primary.dialOptions()...)
+	if err != nil {
+		return false
+	}
+	defer probeConn.Close()
+
+	cfg := loadRuntimeConfig()
+	hostInfo := monitor.GetHost(cfg).PB()
+	probeClient := pb.NewNezhaServiceClient(probeConn)
+	_, err = probeClient.ReportSystemInfo2(probeCtx, hostInfo)
+	return err == nil
+}
+
+// startPrimaryRecoveryProbe periodically verifies end-to-end gRPC reachability
+// of the primary dashboard while connected to a fallback relay or standby node.
+// It only triggers failback after consecutive successes AND once no interactive
+// terminal / file-manager session is running on the fallback connection.
+func startPrimaryRecoveryProbe(
+	ctx context.Context,
+	interval time.Duration,
+	requiredSuccesses int,
+	probeFn func(context.Context) bool,
+	hasActiveInteractive func() bool,
+	onRecovered func(),
+) {
+	if interval <= 0 {
+		interval = primaryProbeInterval
+	}
+	if requiredSuccesses <= 0 {
+		requiredSuccesses = primaryProbeSuccessThreshold
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	consecutiveOK := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if probeFn(ctx) {
+				consecutiveOK++
+				if consecutiveOK >= requiredSuccesses {
+					if hasActiveInteractive != nil && hasActiveInteractive() {
+						println("主面板已恢复，当前存在活跃终端/文件会话，等待会话结束后自动回切主面板")
+						continue
+					}
+					onRecovered()
+					return
+				}
+			} else {
+				consecutiveOK = 0
+			}
+		}
+	}
 }
 
 func (c connectionConfigTuple) withFallback(cfg *model.AgentConfig) (connectionConfigTuple, bool) {

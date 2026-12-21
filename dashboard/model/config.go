@@ -152,6 +152,9 @@ type Config struct {
 	// Agent task queue capacities, see AgentTaskQueueConf.
 	AgentTaskQueue AgentTaskQueueConf `koanf:"agent_task_queue" json:"agent_task_queue"`
 
+	// HA 高可用配置（母鸡自检熔断 + 热备应急母鸡同步与外部哨兵）
+	HA HAConf `koanf:"ha" json:"ha"`
+
 	k        *koanf.Koanf `json:"-"`
 	filePath string       `json:"-"`
 

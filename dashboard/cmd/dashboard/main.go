@@ -74,6 +74,14 @@ func initSystem(bus chan<- *model.Service) error {
 		return err
 	}
 
+	if singleton.IsStandbyMode() {
+		log.Println("NEZHA>> Standby mode active: skipping monitor crons, AI ops, inspections, expiry alerts, and backup scheduler")
+		if err := singleton.StartJWTSessionGC(); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	if err := singleton.RegisterAutoHistoryCleanupCron(); err != nil {
 		return err
 	}
@@ -249,13 +257,23 @@ func main() {
 		rpc.SetReceiptGateListener(receiptListener)
 	}
 
-	singleton.CleanMonitorHistory()
+	if !singleton.IsStandbyMode() {
+		singleton.CleanMonitorHistory()
+	}
 	rpc.DispatchKeepalive()
 	rpc.SetMCPKillSwitchObserver(func() bool {
 		return singleton.Conf == nil || !singleton.Conf.MCPEnabled()
 	})
-	go rpc.DispatchTask(serviceSentinelDispatchBus)
-	go singleton.AlertSentinelStart()
+	if !singleton.IsStandbyMode() {
+		go rpc.DispatchTask(serviceSentinelDispatchBus)
+		go singleton.AlertSentinelStart()
+	}
+	if singleton.HAGuardShared != nil {
+		singleton.HAGuardShared.Start(restartCtx)
+	}
+	if singleton.HAStandbyShared != nil {
+		singleton.HAStandbyShared.Start(restartCtx)
+	}
 
 	grpcHandler := rpc.ServeRPC()
 	httpHandler := controller.ServeWeb(frontendDist)

@@ -366,8 +366,17 @@ func (s *NezhaHandler) ReportSystemState(stream pb.NezhaService_ReportSystemStat
 		// newer stream's session between Clear and RecordOffline.
 		lease.ClearWithSideEffect(func() {
 			now := time.Now()
-			if singleton.OnlineHistoryShared != nil && !server.RuntimeSnapshot().IsUDPAlive(now) {
-				singleton.OnlineHistoryShared.RecordOffline(clientID, now)
+			if !server.RuntimeSnapshot().IsUDPAlive(now) {
+				if singleton.HAGuardShared != nil {
+					cc := ""
+					if server.GeoIP != nil {
+						cc = server.GeoIP.CountryCode
+					}
+					singleton.HAGuardShared.RecordServerDisconnect(clientID, cc, now)
+				}
+				if singleton.OnlineHistoryShared != nil {
+					singleton.OnlineHistoryShared.RecordOffline(clientID, now)
+				}
 			}
 			// Persist the last state at once, not only within the throttle.
 			singleton.ServerSnapshotShared.MarkDirty(clientID)

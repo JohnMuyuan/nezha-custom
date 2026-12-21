@@ -18,6 +18,13 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+type FallbackEndpoint struct {
+	Server      string `koanf:"server" json:"server" yaml:"server"`
+	TLS         bool   `koanf:"tls" json:"tls,omitempty" yaml:"tls,omitempty"`
+	InsecureTLS bool   `koanf:"insecure_tls" json:"insecure_tls,omitempty" yaml:"insecure_tls,omitempty"`
+	Standby     bool   `koanf:"standby" json:"standby,omitempty" yaml:"standby,omitempty"`
+}
+
 //go:generate go run gen/gen.go -type=AgentConfig
 type AgentConfig struct {
 	Debug bool `koanf:"debug" json:"debug"`
@@ -26,9 +33,10 @@ type AgentConfig struct {
 	ClientSecret string `koanf:"client_secret" json:"client_secret"` // 客户端密钥
 	UUID         string `koanf:"uuid" json:"uuid"`
 
-	FallbackServer      string `koanf:"fallback_server" json:"fallback_server,omitempty"`
-	FallbackTLS         bool   `koanf:"fallback_tls" json:"fallback_tls,omitempty"`
-	FallbackInsecureTLS bool   `koanf:"fallback_insecure_tls" json:"fallback_insecure_tls,omitempty"`
+	FallbackServer      string             `koanf:"fallback_server" json:"fallback_server,omitempty"`
+	FallbackTLS         bool               `koanf:"fallback_tls" json:"fallback_tls,omitempty"`
+	FallbackInsecureTLS bool               `koanf:"fallback_insecure_tls" json:"fallback_insecure_tls,omitempty"`
+	FallbackServers     []FallbackEndpoint `koanf:"fallback_servers" json:"fallback_servers,omitempty"`
 
 	HardDrivePartitionAllowlist []string        `koanf:"hard_drive_partition_allowlist" json:"hard_drive_partition_allowlist,omitempty"`
 	NICAllowlist                map[string]bool `koanf:"nic_allowlist" json:"nic_allowlist,omitempty"`
@@ -59,6 +67,7 @@ type AgentConfig struct {
 
 func (c AgentConfig) Clone() AgentConfig {
 	cloned := c
+	cloned.FallbackServers = slices.Clone(c.FallbackServers)
 	cloned.HardDrivePartitionAllowlist = slices.Clone(c.HardDrivePartitionAllowlist)
 	cloned.NICAllowlist = maps.Clone(c.NICAllowlist)
 	cloned.DNS = slices.Clone(c.DNS)
@@ -158,6 +167,21 @@ func ValidateConfig(c *AgentConfig, isRemoteEdit bool) error {
 		return errors.New("server address should not be empty")
 	}
 	c.FallbackServer = strings.TrimSpace(c.FallbackServer)
+	if len(c.FallbackServers) > 0 {
+		cleaned := make([]FallbackEndpoint, 0, len(c.FallbackServers))
+		for _, ep := range c.FallbackServers {
+			ep.Server = strings.TrimSpace(ep.Server)
+			if ep.Server == "" {
+				continue
+			}
+			cleaned = append(cleaned, ep)
+		}
+		if len(cleaned) == 0 {
+			c.FallbackServers = nil
+		} else {
+			c.FallbackServers = cleaned
+		}
+	}
 
 	if c.ClientSecret == "" {
 		return errors.New("client_secret must be specified")

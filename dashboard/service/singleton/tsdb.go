@@ -16,6 +16,11 @@ var TSDBShared *tsdb.TSDB
 var openTSDB = tsdb.Open
 
 func InitTSDB() error {
+	if IsStandbyMode() {
+		TSDBShared = nil
+		log.Println("NEZHA>> Standby mode active: TSDB disabled")
+		return nil
+	}
 	config := &tsdb.Config{
 		RetentionDays:      30,
 		MinFreeDiskSpaceGB: 1,
