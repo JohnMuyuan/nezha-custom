@@ -6,10 +6,10 @@
 
 ```text
 nezha-custom/
-├── dashboard/              # 面板后端 (基于 nezhahq/nezha v2.7.0)
-├── frontend-user/          # 官方用户前台 (基于 hamster1963/nezha-dash-v2 v2.7.0)
-├── frontend-admin/         # 管理后台 (基于 nezhahq/admin-frontend v2.6.1)
-├── agent/                  # 被控端 Agent (基于 nezhahq/agent v2.4.0)
+├── dashboard/              # 面板后端 (基于 nezhahq/nezha v2.13.0)
+├── frontend-user/          # 官方用户前台 (基于 hamster1963/nezha-dash-v2 v2.8.0)
+├── frontend-admin/         # 管理后台 (基于 nezhahq/admin-frontend v2.13.0)
+├── agent/                  # 被控端 Agent (基于 nezhahq/agent v2.12.3)
 ├── Dockerfile              # 一键多阶段本地构建（自动编译前后台并嵌入面板镜像）
 ├── docker-compose.yml      # 服务器部署示例
 ├── scripts/
@@ -39,6 +39,20 @@ nezha-custom/
 - **机器到期自动通知推送**：后端按 `public_note` 账单日期自动扫描即将到期节点，通过哪吒原生通知组（Telegram / 邮件 / Webhook）推送汇总提醒，支持自定义提前天数（如 `7,3,1` 天）、每日触发时间、当日防重发及后台一键测试。
 - **一键生成节点测评 / 分享卡片**：节点详情页内置「测评卡片」工作台，自动汇总硬件配置、残值、三网延迟、回程路由、流媒体解锁与 IP 体检，支持导出可编辑 Markdown 评测帖与 2× 高清 PNG 海报图。
 - **前台多维筛选 & 快捷搜索**：首页控制栏集成关键词搜索（名称/商家/地区/线路）、流媒体/AI 解锁快捷筛选（Netflix / Disney+ / ChatGPT / Claude / Gemini）、30 天内到期筛选，以及按到期日、剩余价值、月均价格排序。
+
+## 安全相关配置
+
+- **真实 IP 请求头**：`web_real_ip_header` / `agent_real_ip_header` 只采信来自本机、内网，以及（仅 `CF-Connecting-IP`）Cloudflare 的连接。反代在其他公网 IP 上时，把它写进 `config.yaml`，否则所有访客会被记成反代的 IP：
+
+  ```yaml
+  trusted_proxies:
+    - 203.0.113.10
+  ```
+
+- **主备同步**：`standby_sync_url` 建议用 `https://`。用 `http://` 时数据会自动加密，主备必须是同一版本。
+- **Telegram 备份**：必须先设置至少 12 位的备份密码，未设置时不发送。
+- **AI 后台任务**：只能操作触发工单的那一台服务器，且只能执行固定的排查与止损命令；需要更大权限的修复请在对话里下达。
+- **TLS 中转**：升级中转机 Agent 后重新部署一次中转节点并重新应用路线，被控机才会校验中转证书指纹。
 
 ## 1. 本地构建面板 Docker 镜像（需 Docker Desktop 或 WSL）
 

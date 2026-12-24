@@ -2,6 +2,8 @@ module github.com/nezhahq/agent
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/AlecAivazis/survey/v2 v2.3.7
 	github.com/blang/semver v3.5.1+incompatible

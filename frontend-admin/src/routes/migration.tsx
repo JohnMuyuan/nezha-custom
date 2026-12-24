@@ -473,7 +473,7 @@ export default function MigrationPage() {
                                             className="flex items-center gap-1.5 text-xs font-semibold"
                                         >
                                             <Lock className="h-3.5 w-3.5 text-primary" />
-                                            备份包 AES-256 加密密码（强烈建议填写，防止 API Key 与密钥泄露）
+                                            备份包 AES-256 加密密码（至少 12 位；发送到 Telegram 时必填）
                                         </Label>
                                         {cfg?.has_encrypt_password && (
                                             <button
@@ -507,7 +507,7 @@ export default function MigrationPage() {
                                                     encrypt_password: e.target.value,
                                                 })
                                             }
-                                            placeholder="输入一个你自己记得住的口令（留空则导出普通 .tar.gz）"
+                                            placeholder="至少 12 位，请自行牢记（留空则只能下载到本地，不会发送到 Telegram）"
                                         />
                                         <Button
                                             type="button"

@@ -223,6 +223,8 @@ describe("Theme Custom Enhancements", () => {
 	});
 
 	it("renders holiday greeting and live uptime in GreetingOverview", () => {
+		// Only the date is faked: the greeting depends on the day the test runs.
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 4, 1, 12) });
 		render(
 			<ThemeCustomProvider rawConfig={DEFAULT_THEME_CONFIG}>
 				<GreetingOverview />
@@ -232,6 +234,7 @@ describe("Theme Custom Enhancements", () => {
 		// 2026-05-01 is Labor Day in HOLIDAY_GREETINGS
 		expect(screen.getByText(/劳动节|五一/)).toBeInTheDocument();
 		expect(screen.getByText(/网站已运行/)).toBeInTheDocument();
+		vi.useRealTimers();
 	});
 
 	it("hides Footer when theme_config.appearance.hide_footer is true", () => {

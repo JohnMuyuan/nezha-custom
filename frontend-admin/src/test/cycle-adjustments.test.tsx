@@ -2,6 +2,7 @@ import { AlertRuleCard } from "@/components/alert-rule"
 import { CycleAdjustments } from "@/components/cycle-adjustments"
 import type { ModelAlertRule, ModelRule } from "@/types"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { MemoryRouter } from "react-router-dom"
 import { afterEach, expect, test, vi } from "vitest"
 
 const api = vi.hoisted(() => ({ createAlertRule: vi.fn(), updateAlertRule: vi.fn() }))
@@ -101,7 +102,9 @@ const usage: ModelRule = {
         "2": { bytes: -512, period_start: period },
     },
 }
-function editAlert() {
+// This fork replaces the upstream rule form with a wizard that picks servers from
+// a list; the advanced JSON box is the common way to change a rule's scope.
+test("the wizard edits adjustments and submits only those of covered servers", async () => {
     const data: ModelAlertRule = {
         id: 12,
         name: "Traffic",
@@ -115,68 +118,31 @@ function editAlert() {
         recover_trigger_tasks: [],
     }
     const mutate = vi.fn()
-    render(<AlertRuleCard data={data} mutate={mutate} />)
+    render(
+        <MemoryRouter>
+            <AlertRuleCard data={data} mutate={mutate} />
+        </MemoryRouter>,
+    )
     fireEvent.click(screen.getByRole("button"))
-    return {
-        selection: screen.getByPlaceholderText("AlertRules.IgnoreExample") as HTMLTextAreaElement,
-        submit: async () => {
-            fireEvent.click(screen.getByText("Confirm"))
-            await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1))
-            expect(api.createAlertRule).not.toHaveBeenCalled()
-            expect(api.updateAlertRule).toHaveBeenCalledTimes(1)
-            const [id, body] = api.updateAlertRule.mock.calls[0]
-            expect(id).toBe(data.id)
-            expect(body).not.toHaveProperty("rules_raw")
-            return body.rules
-        },
-    }
-}
-
-test("excluding a server warns before saving, preserves drafts and submits only covered adjustments", async () => {
-    const { selection, submit } = editAlert()
-    const setSelection = (value: string) => fireEvent.change(selection, { target: { value } })
     fireEvent.change(screen.getByLabelText("edge (#1)"), { target: { value: "-0.5" } })
-    for (const partial of ["{", '{"1":', '{"1":"true"}']) {
-        setSelection(partial)
-        expect(selection.value).toBe(partial)
-        expect(selection.checkValidity()).toBe(false)
-        fireEvent.click(screen.getByText("Confirm"))
-        expect(api.updateAlertRule).not.toHaveBeenCalled()
-    }
-    setSelection('{"1":true}')
-    expect(selection.checkValidity()).toBe(true)
-    expect(screen.getByRole("status").textContent).toContain("CycleAdjustmentOutOfScope edge (#1)")
-    expect(screen.queryByLabelText("edge (#1)")).toBeNull()
-    expect(screen.getByLabelText("db (#2)")).toBeTruthy()
-    setSelection("")
-    expect(screen.queryByRole("status")).toBeNull()
-    expect((screen.getByLabelText("edge (#1)") as HTMLInputElement).value).toBe("-0.5")
-    setSelection('{"1":true,"2":false}')
-    expect(await submit()).toEqual([
-        {
-            ...usage,
-            ignore: { "1": true, "2": false },
-            cycle_adjustments: { "2": { bytes: -512, period_start: period } },
-        },
-    ])
-    expect(usage.cycle_adjustments?.["1"].bytes).toBe(1024 ** 3)
-})
+    const edited = { ...usage, cycle_adjustments: { ...usage.cycle_adjustments, "1": { bytes: -(1024 ** 3) / 2 } } }
+    const advanced = await screen.findByDisplayValue(JSON.stringify([edited]))
 
-test("advanced JSON scope changes clear all excluded adjustments and retain the other rules", async () => {
-    const { selection, submit } = editAlert()
-    const advanced = screen.getByDisplayValue(JSON.stringify([usage]))
-    const selected = {
-        ...usage,
-        cover: 1,
-        ignore: { "3": true },
-        cycle_adjustments: { ...usage.cycle_adjustments, "3": { bytes: 0 } },
-    }
-    const offline = { type: "offline", cover: 0, duration: 10 }
-    fireEvent.change(advanced, { target: { value: JSON.stringify([selected, offline]) } })
-    expect(selection.value).toBe('{"3":true}')
-    expect(screen.getByRole("status").textContent).toContain("edge (#1), db (#2)")
-    expect(screen.getByLabelText("app (#3)")).toBeTruthy()
-    const submitted = await submit()
-    expect(submitted).toEqual([{ ...selected, cycle_adjustments: undefined }, offline])
-    expect(JSON.parse(JSON.stringify(submitted))[0]).not.toHaveProperty("cycle_adjustments")
+    const selected = { ...edited, cover: 1, ignore: { "2": true, "3": true } }
+    fireEvent.change(advanced, { target: { value: JSON.stringify([selected]) } })
+    expect(screen.getByRole("status").textContent).toContain("edge (#1)")
+    expect(screen.queryByLabelText("edge (#1)")).toBeNull()
+
+    // An incomplete or malformed scope must not replace the rule being edited.
+    fireEvent.change(advanced, { target: { value: '[{"type":"cpu","cover":7}]' } })
+    expect(screen.getByLabelText("db (#2)")).toBeTruthy()
+    fireEvent.change(advanced, { target: { value: JSON.stringify([selected]) } })
+
+    fireEvent.submit(document.querySelector("form")!)
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1))
+    const [id, body] = api.updateAlertRule.mock.calls[0]
+    expect(id).toBe(data.id)
+    expect(body.rules).toEqual([
+        { ...selected, cycle_adjustments: { "2": { bytes: -512, period_start: period } } },
+    ])
 })

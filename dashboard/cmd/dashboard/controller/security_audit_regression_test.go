@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -176,6 +177,9 @@ func TestAgentUpgradeHelperRollsBackCrashingBinary(t *testing.T) {
 	require.NoError(t, err, string(out))
 	helper := script[strings.Index(script, "RESTART_SH='")+len("RESTART_SH='"):]
 	helper = helper[:strings.Index(helper, "\n'\n")]
+	// systemd-run expands ${VAR} and $$ in arguments before the shell sees them.
+	require.NotContains(t, helper, "${")
+	require.NotContains(t, helper, "$$")
 
 	for _, tc := range []struct {
 		name, pidof, swapped, want string
@@ -225,6 +229,12 @@ func TestTrustedDeviceNeedsUserVerificationToSkipTOTP(t *testing.T) {
 	require.True(t, passkeyLoginNeedsTOTP(user, true, false))
 	require.True(t, passkeyLoginNeedsTOTP(user, false, true))
 	require.False(t, passkeyLoginNeedsTOTP(&model.User{}, false, false))
+
+	var assertion protocol.ParsedCredentialAssertionData
+	assertion.Response.AuthenticatorData.Flags = protocol.FlagUserPresent
+	require.False(t, assertionVerifiedUser(&assertion))
+	assertion.Response.AuthenticatorData.Flags |= protocol.FlagUserVerified
+	require.True(t, assertionVerifiedUser(&assertion))
 }
 
 func TestStolenSessionCannotEnrolPasskey(t *testing.T) {

@@ -182,6 +182,12 @@ func requireRecentLogin(c *gin.Context) error {
 	return nil
 }
 
+// assertionVerifiedUser reads the signed flag of this very login. The flag on the
+// validated credential is the one stored at enrolment, not this one.
+func assertionVerifiedUser(parsed *protocol.ParsedCredentialAssertionData) bool {
+	return parsed.Response.AuthenticatorData.Flags.HasUserVerified()
+}
+
 // passkeyLoginNeedsTOTP decides on the second factor. Without user verification
 // a passkey only proves possession of the device, so an old trusted-device
 // cookie on that same device cannot stand in for the other factor.
@@ -878,7 +884,7 @@ func passkeyLoginFinish(jwtConfig *jwt.GinJWTMiddleware) func(c *gin.Context) (p
 		// skip 2FA and log in directly (auto-extending trust for another 180 days).
 		// New / untrusted devices require 6-digit TOTP when 2FA is enabled.
 		trustedDev, _ := findValidTrustedDevice(c, matchedUser.ID, now)
-		if passkeyLoginNeedsTOTP(&matchedUser, trustedDev != nil, validatedCred.Flags.UserVerified) {
+		if passkeyLoginNeedsTOTP(&matchedUser, trustedDev != nil, assertionVerifiedUser(parsed)) {
 			pendingToken, err := utils.GenerateRandomString(32)
 			if err != nil {
 				return passkeyLoginFinishResponse{}, err
