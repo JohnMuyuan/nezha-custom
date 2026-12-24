@@ -33,7 +33,7 @@ func ServeWeb(frontendDist fs.FS) http.Handler {
 	r.Use(dashboardRequestLogger(), dashboardRecovery())
 	// gin trusts X-Forwarded-For from every peer by default, which would let a
 	// client that connects directly pick its own rate-limit bucket.
-	if err := r.SetTrustedProxies(singleton.LocalProxyRanges); err != nil {
+	if err := r.SetTrustedProxies(singleton.GinTrustedProxies()); err != nil {
 		log.Fatal("trusted proxies: " + err.Error())
 	}
 

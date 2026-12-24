@@ -284,3 +284,29 @@ func TestOAuth2LoginIsDisabled(t *testing.T) {
 	_, err = oauth2callback(nil)(c)
 	require.ErrorContains(t, err, "已关闭")
 }
+
+func TestGinTrustedProxiesFollowsConfiguredTrustedProxies(t *testing.T) {
+	previous := singleton.Conf
+	t.Cleanup(func() { singleton.Conf = previous })
+	singleton.Conf = &singleton.ConfigClass{Config: &model.Config{
+		TrustedProxies: []string{"203.0.113.10", "198.51.100.0/24", "not-an-ip"},
+	}}
+	r := gin.New()
+	require.NoError(t, r.SetTrustedProxies(singleton.GinTrustedProxies()))
+	var got string
+	r.GET("/", func(c *gin.Context) {
+		got = c.ClientIP()
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.10:44321"
+	req.Header.Set("X-Forwarded-For", "198.18.0.55")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	require.Equal(t, "198.18.0.55", got)
+
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqUntrusted.RemoteAddr = "203.0.113.99:44321"
+	reqUntrusted.Header.Set("X-Forwarded-For", "198.18.0.55")
+	r.ServeHTTP(httptest.NewRecorder(), reqUntrusted)
+	require.Equal(t, "203.0.113.99", got)
+}

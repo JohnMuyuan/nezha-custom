@@ -262,6 +262,7 @@ SELECT server_id,
        COALESCE(SUM(down), 0) AS down_sum
 FROM service_histories
 WHERE service_id = ? AND server_id != 0 AND created_at >= ?
+  AND (strftime('%s', created_at) IS NULL OR CAST(strftime('%s', created_at) AS INTEGER) >= ?)
 GROUP BY server_id, bucket
 ORDER BY server_id, bucket`
 
@@ -272,6 +273,7 @@ SELECT service_id,
        COUNT(*) AS row_count
 FROM service_histories
 WHERE server_id = ? AND created_at >= ?
+  AND (strftime('%s', created_at) IS NULL OR CAST(strftime('%s', created_at) AS INTEGER) >= ?)
 GROUP BY service_id, bucket
 ORDER BY service_id, bucket`
 )
@@ -301,7 +303,8 @@ func downsampleIntervalSeconds(period tsdb.QueryPeriod) int64 {
 }
 
 func queryServiceHistoryFromDB(ctx context.Context, serviceID uint64, period tsdb.QueryPeriod, response *model.ServiceHistoryResponse, allowedServers map[uint64]string) (*model.ServiceHistoryResponse, error) {
-	since := time.Now().Add(-period.Duration())
+	since := time.Now().UTC().Add(-period.Duration())
+	indexLowerBound := since.Add(-24 * time.Hour)
 	intervalSecs := downsampleIntervalSeconds(period)
 
 	// The request context ends the query when the client goes away: the
@@ -309,7 +312,7 @@ func queryServiceHistoryFromDB(ctx context.Context, serviceID uint64, period tsd
 	// are logged and answered as the generic database error.
 	rows, err := singleton.DB.WithContext(ctx).Raw(
 		queryServiceHistoryBucketsSQL,
-		intervalSecs, intervalSecs, serviceID, since,
+		intervalSecs, intervalSecs, serviceID, indexLowerBound, since.Unix(),
 	).Rows()
 	if err != nil {
 		return nil, newGormError("%v", err)
@@ -504,14 +507,15 @@ func queryServerServicesFromDB(ctx context.Context, serverID uint64, serverName 
 	if len(services) == 0 {
 		return nil, nil
 	}
-	since := time.Now().Add(-period.Duration())
+	since := time.Now().UTC().Add(-period.Duration())
+	indexLowerBound := since.Add(-24 * time.Hour)
 	intervalSecs := downsampleIntervalSeconds(period)
 
 	// As in queryServiceHistoryFromDB: the request context bounds the
 	// query, and database errors are answered generically.
 	rows, err := singleton.DB.WithContext(ctx).Raw(
 		queryServerServicesBucketsSQL,
-		intervalSecs, intervalSecs, serverID, since,
+		intervalSecs, intervalSecs, serverID, indexLowerBound, since.Unix(),
 	).Rows()
 	if err != nil {
 		return nil, newGormError("%v", err)

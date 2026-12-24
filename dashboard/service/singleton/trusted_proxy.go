@@ -48,6 +48,32 @@ func prefixesContain(prefixes []netip.Prefix, addr netip.Addr) bool {
 	return false
 }
 
+// GinTrustedProxies returns LocalProxyRanges plus any valid IP/CIDR entries
+// configured in trusted_proxies so Gin's c.ClientIP() (used by access logs and
+// interactive session audit records) stays consistent with waf.RealIp.
+// Malformed entries in config.yaml are skipped instead of crashing startup.
+func GinTrustedProxies() []string {
+	out := make([]string, 0, len(LocalProxyRanges)+4)
+	out = append(out, LocalProxyRanges...)
+	if Conf == nil || Conf.Config == nil {
+		return out
+	}
+	for _, raw := range Conf.TrustedProxies {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if single, err := netip.ParseAddr(raw); err == nil {
+			out = append(out, single.Unmap().WithZone("").String())
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(raw); err == nil {
+			out = append(out, prefix.Masked().String())
+		}
+	}
+	return out
+}
+
 // TrustsRealIPHeader reports whether a connection from peer may state the client
 // address in header. Proxies on other public addresses go into trusted_proxies.
 func TrustsRealIPHeader(peer, header string) bool {

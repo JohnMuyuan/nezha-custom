@@ -24,7 +24,7 @@ RUN npm run build-ignore-error
 # ==============================================================================
 # Stage 3: Build Dashboard Go binary (with embedded frontends)
 # ==============================================================================
-FROM golang:1.26-alpine AS dashboard-builder
+FROM golang:1.27-alpine AS dashboard-builder
 
 ARG VERSION=custom
 ARG WITH_COMMUNITY_THEMES=false
