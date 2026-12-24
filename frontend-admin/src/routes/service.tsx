@@ -128,6 +128,11 @@ export default function ServicePage() {
                             title={formatRawServerIdListHint(ids)}
                         >
                             {formatServerSeqList(serverSeqMapRef.current, ids)}
+                            {!!s.server_group_ids?.length && (
+                                <div>
+                                    {t("ServiceGroups")} · {s.server_group_ids.join(", ")}
+                                </div>
+                            )}
                         </div>
                     )
                 },

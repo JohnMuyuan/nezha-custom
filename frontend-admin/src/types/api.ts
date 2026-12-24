@@ -511,6 +511,7 @@ export interface ModelProfileForm {
 }
 
 export interface ModelRule {
+    cycle_adjustments?: Record<string, { bytes: number; period_start?: string }>
     /** 覆盖范围 RuleCoverAll/IgnoreAll */
     cover: number
     /** 流量统计周期 */
@@ -652,6 +653,7 @@ export interface ModelService {
     notify: boolean
     /** 恢复时执行的触发任务id */
     recover_trigger_tasks: number[]
+    server_group_ids?: number[]
     skip_servers: Record<string, boolean>
     target: string
     type: number
@@ -676,6 +678,7 @@ export interface ModelServiceForm {
     notification_group_id: number
     notify?: boolean
     recover_trigger_tasks: number[]
+    server_group_ids?: number[]
     skip_servers: Record<string, boolean>
     target: string
     type: number
@@ -696,6 +699,7 @@ export interface ModelServiceResponse {
 }
 
 export interface ModelServiceResponseItem {
+    display_index?: number
     current_down: number
     current_up: number
     delay: number[]

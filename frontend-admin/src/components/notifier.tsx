@@ -658,6 +658,9 @@ export const NotifierCard: React.FC<NotifierCardProps> = ({ data, mutate }) => {
                                                             ))}
                                                         </div>
                                                     </div>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        {t("TaskTemplateHint")}
+                                                    </p>
                                                     <FormControl>
                                                         <Textarea
                                                             rows={5}

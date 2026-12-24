@@ -107,16 +107,6 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 	})
 }
 
-func serviceCoversServer(service *model.Service, serverID uint64) bool {
-	if service == nil {
-		return false
-	}
-	if service.Cover == model.ServiceCoverAll {
-		return !service.SkipServers[serverID]
-	}
-	return service.SkipServers[serverID]
-}
-
 func buildLatencyOverview(visibleServices []*model.Service, visibleServers []*model.Server, spec latencyPeriodSpec, now time.Time) (*model.LatencyOverviewResponse, error) {
 
 	bucketMs := max(int64(spec.duration.Milliseconds())/latencyOverviewSparklineCount, int64(30*1000))
@@ -168,7 +158,7 @@ func buildLatencyOverview(visibleServices []*model.Service, visibleServers []*mo
 		var avgCnt, latestCnt, p95Cnt, jitterCnt, cellCnt int
 
 		for _, svc := range visibleServices {
-			if !serviceCoversServer(svc, srv.ID) {
+			if !singleton.ServiceCoversServer(svc, srv.ID) {
 				continue
 			}
 			pts := serverPoints[svc.ID]

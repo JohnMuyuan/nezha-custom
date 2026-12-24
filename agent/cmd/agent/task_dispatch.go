@@ -5,11 +5,12 @@ import (
 
 	"github.com/nezhahq/agent/model"
 	pb "github.com/nezhahq/agent/proto"
+	"google.golang.org/protobuf/proto"
 )
 
 func receiveTasksDaemon(tasks *requestTaskSession, session *connectionSession) {
 	execution := agentTaskExecution{
-		parent:  tasks.Context(),
+		parent:  session.exitContext,
 		session: session,
 		send:    tasks.Send,
 		cancel:  func() { session.signalExit(context.Canceled) },
@@ -19,6 +20,9 @@ func receiveTasksDaemon(tasks *requestTaskSession, session *connectionSession) {
 		if err != nil {
 			printf("receiveTasks exit: %v", err)
 			session.signalExit(err)
+			return
+		}
+		if session.exitContext.Err() != nil {
 			return
 		}
 		execution.dispatch(task)
@@ -45,26 +49,88 @@ type agentTaskExecution struct {
 }
 
 func (e agentTaskExecution) dispatch(task *pb.Task) {
+	if e.session != nil && e.session.exitContext.Err() != nil {
+		return
+	}
 	switch task.GetType() {
 	case model.TaskTypeApplyConfig, model.TaskTypeServerTransferApply:
 		// Apply handlers capture their sole snapshot after acquiring reloadMu.
 		// Loading here would either duplicate the snapshot or use a stale baseline
 		// after waiting behind applyPendingReload.
+		if e.session != nil {
+			send := e.send
+			e.send = func(result *pb.TaskResult) error {
+				e.session.enqueueApplyReply(func() {
+					if err := send(result); err != nil {
+						e.session.signalExit(err)
+					}
+				})
+				return nil
+			}
+		}
 		e.runAgentTask(e.parent, nil, task)
 		return
 	case model.TaskTypeTerminalGRPC, model.TaskTypeNAT, model.TaskTypeFM, model.TaskTypeFsTransfer:
 		config := loadRuntimeConfig()
 		if e.session != nil {
-			e.session.startLongLivedStreamTask(func(taskContext context.Context) {
+			slots := e.session.interactiveSlots
+			switch task.GetType() {
+			case model.TaskTypeNAT:
+				slots = e.session.natSlots
+			case model.TaskTypeFsTransfer:
+				slots = e.session.transferSlots
+			}
+			select {
+			case slots <- struct{}{}:
+			default:
+				return
+			}
+			if !e.session.startLongLivedStreamTask(func(taskContext context.Context) {
+				defer func() { <-slots }()
 				e.runAgentTask(taskContext, config, task)
-			})
+			}) {
+				<-slots
+			}
 			return
 		}
 		go e.runAgentTask(e.parent, config, task)
 		return
 	}
 	config := loadRuntimeConfig()
-	go e.runAgentTask(e.parent, config, task)
+	if e.session == nil {
+		go e.runAgentTask(e.parent, config, task)
+		return
+	}
+	if e.parent.Err() != nil {
+		return
+	}
+	if !e.session.submitResultTask(pendingResultTask{bytes: proto.Size(task), run: func() {
+		if e.parent.Err() == nil {
+			e.runAgentTask(e.parent, config, task)
+		}
+	}}) {
+		e.rejectBusyTask(task.GetId(), task.GetType())
+	}
+}
+
+// Keep overload responses independent of the configuration reply budget.
+// If Send itself stalls, never create unbounded waiters or retain task bodies.
+func (e agentTaskExecution) rejectBusyTask(id, taskType uint64) {
+	s := e.session
+	select {
+	case <-s.exitContext.Done():
+	case s.busyReplies <- struct{}{}:
+		go func() {
+			defer func() { <-s.busyReplies }()
+			if s.exitContext.Err() == nil {
+				if err := e.send(&pb.TaskResult{Id: id, Type: taskType, Data: "agent task queue full"}); err != nil {
+					s.signalExit(err)
+				}
+			}
+		}()
+	default:
+		s.busyWarning.Do(func() { println("task queue and overload reply budget exhausted") })
+	}
 }
 
 func (e agentTaskExecution) runAgentTask(
@@ -77,7 +143,7 @@ func (e agentTaskExecution) runAgentTask(
 	}
 	defer func() {
 		if err := recover(); err != nil {
-			println("task panic", task, err)
+			println("task panic", task.GetId(), task.GetType())
 		}
 	}()
 	runTask := e.runTask
@@ -108,24 +174,29 @@ func doTaskWithSnapshot(
 	task *pb.Task,
 ) *pb.TaskResult {
 	result := &pb.TaskResult{Id: task.GetId(), Type: task.GetType()}
+	// A task may already be scheduled when its session is superseded.
+	if parent.Err() != nil {
+		result.Data = "task cancelled"
+		return result
+	}
 	if task.GetType() == model.TaskTypeApplyConfig {
-		handleApplyConfigTask(task, result)
+		handleApplyConfigInSession(parent, task, result)
 		return result
 	}
 	if task.GetType() == model.TaskTypeServerTransferApply {
-		handleServerTransferApplyTask(task, result)
+		handleServerTransferInSession(parent, task, result)
 		return result
 	}
 	gates := taskFeatureGatesFrom(config)
 	switch task.GetType() {
 	case model.TaskTypeHTTPGet:
-		handleHttpGetTaskWithConfig(gates, task, result)
+		handleHTTPProbe(parent, gates, task, result)
 	case model.TaskTypeICMPPing:
-		handleIcmpPingTaskWithConfig(gates, task, result)
+		handleICMPProbe(parent, gates, task, result)
 	case model.TaskTypeTCPPing:
-		handleTcpPingTaskWithConfig(gates, task, result)
+		handleTCPProbe(parent, gates, task, result)
 	case model.TaskTypeCommand:
-		handleCommandTaskWithConfig(gates, task, result)
+		handleCommandWithContext(parent, gates, task, result)
 	case model.TaskTypeUpgrade:
 		handleUpgradeTaskWithConfig(updateConfigTupleFrom(config), gates)
 	case model.TaskTypeTerminalGRPC:
@@ -140,21 +211,21 @@ func doTaskWithSnapshot(
 	case model.TaskTypeReportConfig:
 		handleReportConfigTaskWithConfig(config, result)
 	case model.TaskTypeExec:
-		handleExecTaskWithConfig(gates, task, result)
+		handleExecWithContext(parent, gates, task, result)
 	case model.TaskTypeFsList:
-		handleFsListTaskWithConfig(gates, task, result)
+		handleFsListWithContext(parent, gates, task, result)
 	case model.TaskTypeFsRead:
 		handleFsReadTaskWithConfig(gates, task, result)
 	case model.TaskTypeFsWrite:
-		handleFsWriteTaskWithConfig(gates, task, result)
+		handleFsWriteWithContext(parent, gates, task, result)
 	case model.TaskTypeFsDelete:
-		handleFsDeleteTaskWithConfig(gates, task, result)
+		handleFsDeleteWithContext(parent, gates, task, result)
 	case model.TaskTypeFsTransfer:
 		handleFsTransferTaskWithConfig(parent, gates, task)
 		return nil
 	case model.TaskTypeKeepalive:
 	default:
-		printf("不支持的任务: %v", task)
+		printf("不支持的任务类型: %d", task.GetType())
 		return nil
 	}
 	return result

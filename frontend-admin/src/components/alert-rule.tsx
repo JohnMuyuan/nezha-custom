@@ -33,6 +33,7 @@ import { IconButton } from "@/components/xui/icon-button"
 import { MultiSelect } from "@/components/xui/multi-select"
 import { useNotification } from "@/hooks/useNotfication"
 import { useServer } from "@/hooks/useServer"
+import { withCoveredAdjustments } from "@/lib/alert-rule"
 import { ALERT_METRIC_OPTIONS, formatHumanBytes } from "@/lib/notification-presets"
 import { buildServerSeqMap, getServerSeq } from "@/lib/server-seq"
 import { conv } from "@/lib/utils"
@@ -47,6 +48,7 @@ import { toast } from "sonner"
 import { KeyedMutator } from "swr"
 import { z } from "zod"
 
+import { CycleAdjustments } from "./cycle-adjustments"
 import { Textarea } from "./ui/textarea"
 
 interface AlertRuleCardProps {
@@ -61,10 +63,19 @@ const ruleSchema = z.object({
     min: z.number().optional(),
     max: z.number().optional(),
     cycle_start: z.string().optional(),
+    cycle_adjustments: z
+        .record(
+            z.string().regex(/^[1-9]\d*$/),
+            z.object({
+                bytes: z.number().int().safe(),
+                period_start: z.string().optional(),
+            }),
+        )
+        .optional(),
     cycle_interval: z.number().optional(),
     cycle_unit: cycleUnitSchema.optional(),
     duration: z.number().optional(),
-    cover: z.number().int().min(0),
+    cover: z.number().int().min(0).max(1),
     ignore: z.record(z.string(), z.boolean()).optional(),
     next_transfer_at: z.record(z.string(), z.string()).optional(),
     last_cycle_status: z.boolean().optional(),
@@ -284,7 +295,10 @@ export const AlertRuleCard: React.FC<AlertRuleCardProps> = ({ data, mutate }) =>
 
     const onSubmit = async (values: AlertRuleFormData) => {
         try {
-            values.rules = z.array(ruleSchema).parse(JSON.parse(values.rules_raw))
+            values.rules = z
+                .array(ruleSchema)
+                .parse(JSON.parse(values.rules_raw))
+                .map(withCoveredAdjustments)
         } catch {
             toast(t("Error"), {
                 description: "规则条件不完整，请先为每条规则选择监控指标。",
@@ -471,6 +485,9 @@ export const AlertRuleCard: React.FC<AlertRuleCardProps> = ({ data, mutate }) =>
                                                                 const nextRule: AlertRuleEntry = {
                                                                     ...next[idx],
                                                                     type: val,
+                                                                }
+                                                                if (val !== r.type) {
+                                                                    delete nextRule.cycle_adjustments
                                                                 }
                                                                 if (!val.endsWith("_cycle")) {
                                                                     delete nextRule.cycle_start
@@ -736,6 +753,17 @@ export const AlertRuleCard: React.FC<AlertRuleCardProps> = ({ data, mutate }) =>
                                                 )}
 
                                                 {/* 周期流量专属设置 */}
+                                                {isCycle && (
+                                                    <CycleAdjustments
+                                                        rule={r}
+                                                        onChange={(cycle_adjustments) => {
+                                                            const next = [...rulesUI]
+                                                            next[idx] = { ...r, cycle_adjustments }
+                                                            setRulesUI(next)
+                                                        }}
+                                                    />
+                                                )}
+
                                                 {isCycle && (
                                                     <div className="grid grid-cols-1 gap-2.5 rounded-md border border-amber-500/25 bg-amber-500/5 p-2.5 sm:grid-cols-3">
                                                         <div className="space-y-1 sm:col-span-3">
@@ -1083,9 +1111,11 @@ export const AlertRuleCard: React.FC<AlertRuleCardProps> = ({ data, mutate }) =>
                                                         shouldDirty: true,
                                                     })
                                                     try {
-                                                        const arr = JSON.parse(e.target.value)
-                                                        if (Array.isArray(arr)) {
-                                                            setRulesUI(arr)
+                                                        const parsed = z
+                                                            .array(ruleSchema)
+                                                            .safeParse(JSON.parse(e.target.value))
+                                                        if (parsed.success) {
+                                                            setRulesUI(parsed.data)
                                                             setPresetEpoch((n) => n + 1)
                                                         }
                                                     } catch {
