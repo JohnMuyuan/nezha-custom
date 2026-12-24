@@ -26,7 +26,7 @@ func setupPasskeyTestEnv(t *testing.T) *model.User {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.PasskeyCredential{}, &model.TrustedDevice{}, &model.WAF{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.PasskeyCredential{}, &model.TrustedDevice{}, &model.WAF{}, &model.JWTSession{}))
 
 	origDB := singleton.DB
 	origCache := singleton.Cache
@@ -204,6 +204,8 @@ func TestPasskeyBeginReturnsServerRPIDAndBase64URLUserHandle(t *testing.T) {
 	c.Request.Host = "nzzz.yp.fyi"
 	c.Request.Header.Set("X-Forwarded-Proto", "https")
 	c.Set(model.CtxKeyAuthorizedUser, admin)
+	require.NoError(t, singleton.DB.Create(&model.JWTSession{KeyID: "just-signed-in", UserID: admin.ID, CreatedAt: time.Now()}).Error)
+	c.Set(jwtClaimKeyID, "just-signed-in")
 
 	regResp, err := passkeyRegisterBegin(c)
 	require.NoError(t, err)

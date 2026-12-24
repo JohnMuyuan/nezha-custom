@@ -254,6 +254,14 @@ func (ao *AIOpsClass) broadcastTelegramAdmins(cfg model.AIOpsConfig, text string
 	}
 }
 
+// telegramSenderAuthorized checks the sender itself. An allow-listed group id
+// selects where notices go; it must not let every member of that group run
+// commands on the fleet. In a private chat both ids are the same.
+func telegramSenderAuthorized(allowed map[int64]struct{}, fromID int64) bool {
+	_, ok := allowed[fromID]
+	return ok && fromID > 0
+}
+
 func (ao *AIOpsClass) handleTelegramMessage(parentCtx context.Context, endpoint, token string, msg *tgMessage) {
 	cfg := ao.GetConfigSnapshot()
 	allowed := parseAllowedTelegramIDs(cfg.TelegramAllowedChatIDs)
@@ -263,15 +271,13 @@ func (ao *AIOpsClass) handleTelegramMessage(parentCtx context.Context, endpoint,
 		fromID = msg.From.ID
 	}
 
-	_, chatOK := allowed[chatID]
-	_, fromOK := allowed[fromID]
-	if !chatOK && !fromOK {
+	if !telegramSenderAuthorized(allowed, fromID) {
 		sendTelegramText(
 			parentCtx,
 			endpoint,
 			token,
 			chatID,
-			fmt.Sprintf("🔒 尚未授权此 Telegram 会话操控服务器。\n\n如果你是面板管理员，请复制你的 Chat ID：%d\n填入哪吒管理后台「🤖 AI 运维 → 双模型与 Telegram 配置 → 允许操控的管理员 Chat ID」中保存即可！", chatID),
+			fmt.Sprintf("🔒 尚未授权此 Telegram 用户操控服务器（群组 ID 只用于接收通知，不授予群成员操控权）。\n\n如果你是面板管理员，请复制你的个人 ID：%d\n填入哪吒管理后台「🤖 AI 运维 → 双模型与 Telegram 配置 → 允许操控的管理员 Chat ID」中保存即可！", fromID),
 		)
 		return
 	}

@@ -43,8 +43,8 @@ func showService(c *gin.Context) (*model.ServiceResponse, error) {
 		}
 	}
 
-	cacheKey := fmt.Sprintf("show-service::%s::%s", dbStorageIdentity(), serviceResponseCacheKey(c))
-	return showServiceQueryCache.GetOrLoad(c.Request.Context(), cacheKey, 10*time.Second, 20*time.Second, nil, func(_ context.Context) (*model.ServiceResponse, error) {
+	cacheKey := fmt.Sprintf("show-service::%s::%s::%s", dbStorageIdentity(), serviceResponseCacheKey(c), visibilityKey(mapIDs(allowedServices), mapIDs(allowedServers)))
+	return showServiceQueryCache.GetOrLoad(requestContext(c), cacheKey, 10*time.Second, 20*time.Second, nil, func(_ context.Context) (*model.ServiceResponse, error) {
 		rawStats := singleton.ServiceSentinelShared.CopyStats()
 		filteredStats := make(map[uint64]model.ServiceResponseItem, len(rawStats))
 		for serviceID, stat := range rawStats {
@@ -217,10 +217,10 @@ func getServiceHistory(c *gin.Context) (*model.ServiceHistoryResponse, error) {
 		}
 	}
 	serviceName := service.Name
-	cacheKey := fmt.Sprintf("svc-history::%s::%d::%s::%s", dbStorageIdentity(), serviceID, periodStr, serviceResponseCacheKey(c))
+	cacheKey := fmt.Sprintf("svc-history::%s::%d::%s::%s::%s", dbStorageIdentity(), serviceID, periodStr, serviceResponseCacheKey(c), visibilityKey(mapIDs(allowedServers)))
 	freshTTL, staleTTL := tsdbPeriodCacheTTLs(period)
 
-	return serviceHistoryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) (*model.ServiceHistoryResponse, error) {
+	return serviceHistoryQueryCache.GetOrLoad(requestContext(c), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) (*model.ServiceHistoryResponse, error) {
 		response := &model.ServiceHistoryResponse{
 			ServiceID:   serviceID,
 			ServiceName: serviceName,
@@ -448,10 +448,14 @@ func listServerServices(c *gin.Context) ([]*model.ServiceInfos, error) {
 	}
 
 	serverName := server.Name
-	cacheKey := fmt.Sprintf("srv-svc::%s::%d::%s::%s", dbStorageIdentity(), serverID, periodStr, serviceResponseCacheKey(c))
+	serviceIDs := make([]uint64, 0, len(services))
+	for _, service := range services {
+		serviceIDs = append(serviceIDs, service.ID)
+	}
+	cacheKey := fmt.Sprintf("srv-svc::%s::%d::%s::%s::%s", dbStorageIdentity(), serverID, periodStr, serviceResponseCacheKey(c), visibilityKey(serviceIDs))
 	freshTTL, staleTTL := tsdbPeriodCacheTTLs(period)
 
-	return serverServiceQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) ([]*model.ServiceInfos, error) {
+	return serverServiceQueryCache.GetOrLoad(requestContext(c), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(ctx context.Context) ([]*model.ServiceInfos, error) {
 		if !singleton.TSDBEnabled() {
 			return queryServerServicesFromDB(ctx, serverID, serverName, period, services)
 		}

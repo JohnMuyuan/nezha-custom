@@ -62,7 +62,9 @@ fi`
 
 var (
 	whoIPRegex      = regexp.MustCompile(`\(([^()]+)\)\s*$`)
-	acceptedIPRegex              = regexp.MustCompile(`Accepted\s+(\S+)\s+for\s+(\S+)\s+from\s+([0-9a-fA-F:.]+)`)
+	// SSH user names are attacker-chosen and appear in the same log line, so the
+	// message must start with "Accepted" right after sshd's own prefix.
+	acceptedIPRegex              = regexp.MustCompile(`^[^\[]*\bsshd(?:-session)?\[\d+\]:\s+Accepted\s+(\S+)\s+for\s+(\S+)\s+from\s+([0-9a-fA-F:.]+)\s+port\s+\d+`)
 	quarantinedAuthKeysPathRegex = regexp.MustCompile(`/root/ai-sec-quarantine/authorized_keys[A-Za-z0-9._-]*`)
 )
 
@@ -803,7 +805,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 请判断这是【正常的代理/反代/业务流量高峰（无需惊动管理员）】，还是【疑似真实的数据外泄、恶意被控发包、网站遭遇 CC/DDoS 攻击或高危爆破，需要高级专家深入取证】。
 请严格只输出一段 JSON：
 {"escalate": true或false, "severity": "low或medium或high", "summary": "一句话中文判断结论"}`,
-			srv.Name, srv.ID, item.summary, forensicOut)
+			srv.Name, srv.ID, item.summary, wrapUntrustedOutput(forensicOut))
 
 		tCtx, tCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		smallReply, sErr := callOpenAICompatible(tCtx, smallURL, smallKey, smallModel, []llmChatMessage{
@@ -850,7 +852,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 
 	diffBlock := ""
 	if sshKeyDiffText != "" {
-		diffBlock = fmt.Sprintf("\n<authorized_keys_diff>\n%s\n</authorized_keys_diff>\n", sshKeyDiffText)
+		diffBlock = fmt.Sprintf("\n<authorized_keys_diff>\n%s\n</authorized_keys_diff>\n", wrapUntrustedOutput(sshKeyDiffText))
 	}
 	panelBlock := ""
 	if hasRecent60, summary60 := ao.GetRecentPanelAdminActivities(srv.ID, 60*time.Minute, time.Now()); hasRecent60 {
@@ -876,7 +878,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 		strings.TrimSpace(cfg.TrustedSSHIPS),
 		diffBlock,
 		panelBlock,
-		sanitizedForensic,
+		wrapUntrustedOutput(sanitizedForensic),
 		srv.ID,
 	)
 
@@ -884,7 +886,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 
 	invCtx, invCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	report, steps, lErr := ao.runAgentReActLoopWithSystem(
-		invCtx,
+		withAIToolScope(invCtx, srv.ID),
 		largeURL,
 		largeKey,
 		largeModel,
@@ -904,7 +906,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 		fallbackHistory := buildFallbackAuditHistory(userTelemetryMsg, steps)
 		roCtx, roCancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		roReport, roSteps, roErr := ao.runAgentReActLoopWithSystem(
-			roCtx,
+			withAIToolScope(roCtx, srv.ID),
 			largeURL,
 			largeKey,
 			largeModel,
@@ -933,7 +935,7 @@ func (ao *AIOpsClass) investigateSecurityAnomaly(item detectedSecurityAnomaly) {
 		fallbackHistory := buildFallbackAuditHistory(userTelemetryMsg, steps)
 		smCtx, smCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		smReport, smSteps, smErr := ao.runAgentReActLoopWithSystem(
-			smCtx,
+			withAIToolScope(smCtx, srv.ID),
 			smallURL,
 			smallKey,
 			smallModel,
@@ -1271,9 +1273,9 @@ APPLY="%s"
 WL4_INIT="%s"
 WL6_INIT="%s"
 
-TMP_LOG=$(mktemp /tmp/ai_ssh_log.XXXXXX 2>/dev/null || echo "/tmp/ai_ssh_log.$$")
-TMP_OFF4=$(mktemp /tmp/ai_ssh_off4.XXXXXX 2>/dev/null || echo "/tmp/ai_ssh_off4.$$")
-TMP_OFF6=$(mktemp /tmp/ai_ssh_off6.XXXXXX 2>/dev/null || echo "/tmp/ai_ssh_off6.$$")
+TMP_LOG=$(mktemp) || exit 1
+TMP_OFF4=$(mktemp) || exit 1
+TMP_OFF6=$(mktemp) || exit 1
 trap 'rm -f "$TMP_LOG" "$TMP_OFF4" "$TMP_OFF6"' EXIT
 
 # 1. Detect SSH listening ports (supports custom SSH ports & systemd socket activation)
@@ -1323,6 +1325,16 @@ function is_wl4(ip,   n, i, p, net, bits, div, ipn, netn) {
   }
   return 0
 }
+function log_ip(line,   ip) {
+  # User names are chosen by the client and may contain "from <address>":
+  # only the last address in the line was written by sshd.
+  ip = ""
+  while (match(line, /from [0-9a-fA-F:.]+/)) {
+    ip = substr(line, RSTART+5, RLENGTH-5)
+    line = substr(line, RSTART+RLENGTH)
+  }
+  return ip
+}
 function is_wl6(ip,   i) {
   for (i=1; i<=nw6; i++) {
     if (tolower(ip) == tolower(w6[i])) return 1
@@ -1349,9 +1361,9 @@ BEGIN {
   untrusted_acc_n = 0
 }
 {
-  if ($0 ~ /Accepted (password|publickey|keyboard-interactive|hostbased|gssapi) for /) {
-    if (match($0, /from [0-9a-fA-F:.]+/)) {
-      ip = substr($0, RSTART+5, RLENGTH-5)
+  if ($0 ~ /^[^[]*sshd(-session)?\[[0-9]+\]: Accepted (password|publickey|keyboard-interactive|hostbased|gssapi)[^ ]* for /) {
+    ip = log_ip($0)
+    if (ip != "") {
       if ((index(ip, ":") == 0 && !is_wl4(ip)) || (index(ip, ":") > 0 && !is_wl6(ip))) {
         untrusted_acc_n++
         if (untrusted_acc_n <= 10) acc_lines[untrusted_acc_n] = $0
@@ -1360,8 +1372,8 @@ BEGIN {
     next
   }
   if ($0 ~ /Failed password|Invalid user|maximum authentication attempts exceeded|Connection closed by authenticating user|Disconnected from invalid user/) {
-    if (match($0, /from [0-9a-fA-F:.]+/)) {
-      ip = substr($0, RSTART+5, RLENGTH-5)
+    ip = log_ip($0)
+    if (ip != "") {
       total_fails++
       if (index(ip, ":") == 0) {
         if (!is_wl4(ip)) cnt4[ip]++

@@ -48,6 +48,7 @@ func TestWafRefusesFreshAddressesOfABlockedSlash64BeforeTheHandler(t *testing.T)
 	})
 	login := func(ip string) int {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/login", nil)
+		request.RemoteAddr = "127.0.0.1:40000" // the reverse proxy
 		request.Header.Set("CF-Connecting-IP", ip)
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)

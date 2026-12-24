@@ -152,6 +152,10 @@ type Config struct {
 	// Agent task queue capacities, see AgentTaskQueueConf.
 	AgentTaskQueue AgentTaskQueueConf `koanf:"agent_task_queue" json:"agent_task_queue"`
 
+	// TrustedProxies 列出位于其他公网地址的反向代理（IP 或 CIDR）。只有来自本机/内网、
+	// Cloudflare（仅 CF-Connecting-IP）或此列表的连接，其真实 IP 请求头才会被采信。
+	TrustedProxies []string `koanf:"trusted_proxies" json:"trusted_proxies,omitempty"`
+
 	// HA 高可用配置（母鸡自检熔断 + 热备应急母鸡同步与外部哨兵）
 	HA HAConf `koanf:"ha" json:"ha"`
 

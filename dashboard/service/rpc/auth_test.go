@@ -827,3 +827,31 @@ func TestAuthDestinationUserGlobalSecretDoesNotVerifyPendingTransfer(t *testing.
 		t.Fatal("pending transfer must survive a destination-user global AgentSecret reconnect; only the per-transfer HandshakeSecret may promote to Verified")
 	}
 }
+
+// Every agent behind a relay shares the relay's address. A stranger who dials the
+// relay with a bad secret must not get that address, and all of them, blocked.
+func TestAuthFailureThroughRelayDoesNotBlockItsAgents(t *testing.T) {
+	defer setupAuthHandshakeFixture(t)()
+	const relayIP, attackerIP = "198.51.100.26", "203.0.113.9"
+	if err := singleton.DB.AutoMigrate(&model.AgentRelayNode{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := singleton.DB.Create(&model.AgentRelayNode{ServerID: 26, ListenPort: 20070, PublicHost: relayIP, UpstreamAddr: "panel:1", Enabled: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := singleton.AgentRelayShared
+	singleton.AgentRelayShared = singleton.NewAgentRelayClass()
+	defer func() { singleton.AgentRelayShared = previous }()
+
+	for _, ip := range []string{relayIP, attackerIP} {
+		if _, err := authCheckFromIP("bad-secret", "not-a-uuid", ip); err == nil {
+			t.Fatal("bogus credentials accepted")
+		}
+	}
+	if got := wafAgentAuthFailCount(t, relayIP); got != 0 {
+		t.Errorf("relay address collected %d failures", got)
+	}
+	if got := wafAgentAuthFailCount(t, attackerIP); got == 0 {
+		t.Error("a direct attacker must still be counted")
+	}
+}

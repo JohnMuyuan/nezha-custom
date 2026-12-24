@@ -21,6 +21,7 @@ import (
 // redirect URI. A hostile provider that forwards the login to another
 // provider must not be handed that provider's code.
 func TestOAuth2_Callback_RejectsCodeFromAnotherProvider(t *testing.T) {
+	t.Skip("OAuth2 login is disabled in this fork; see TestOAuth2LoginIsDisabled")
 	session := setupMCPOAuthSession(t)
 	previousCache := singleton.Cache
 	singleton.Cache = cache.New(time.Minute, time.Minute)

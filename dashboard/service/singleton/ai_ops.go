@@ -587,6 +587,10 @@ func (ao *AIOpsClass) runAgentReActLoopWithSystem(
 	readOnly bool,
 	onStep func(steps []model.AIOpsToolStep, statusHint string),
 ) (finalText string, steps []model.AIOpsToolStep, err error) {
+	systemPrompt += aiUntrustedDataRule
+	if _, scoped := aiToolScope(ctx); scoped {
+		systemPrompt += aiUnattendedRule
+	}
 	tools := buildAIOpsToolDefinitions(readOnly)
 	messages := make([]llmChatMessage, 0, len(history)+8)
 	messages = append(messages, llmChatMessage{
@@ -1236,7 +1240,7 @@ func (ao *AIOpsClass) investigateServerAnomaly(srv *model.Server, triggerType, t
 请判断这是【短暂正常波动/无需打扰管理员】，还是【需要转交高级模型深入排障的真实异常】（例如进程持续跑满、异常挖矿、容器崩溃重启 CrashLoop、内存耗尽、磁盘占满等）。
 请严格只输出一段 JSON，格式如下：
 {"escalate": true或false, "severity": "low或medium或high", "summary": "一句话中文判断理由"}`,
-			srv.Name, srv.ID, triggerSummary, snapshotOut)
+			srv.Name, srv.ID, triggerSummary, wrapUntrustedOutput(snapshotOut))
 
 		tCtx, tCancel := context.WithTimeout(context.Background(), 45*time.Second)
 		smallReply, sErr := callOpenAICompatible(tCtx, smallURL, smallKey, smallModel, []llmChatMessage{
@@ -1279,11 +1283,11 @@ func (ao *AIOpsClass) investigateServerAnomaly(srv *model.Server, triggerType, t
 %s
 
 请使用 exec_on_server 工具（server_id=%d）按需进一步检查可疑进程、Docker 容器日志或大文件目录，定位根本原因并给出中文诊断报告。`,
-		srv.Name, srv.ID, triggerSummary, snapshotOut, srv.ID)
+		srv.Name, srv.ID, triggerSummary, wrapUntrustedOutput(snapshotOut), srv.ID)
 
 	invCtx, invCancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	report, steps, lErr := ao.runAgentReActLoop(
-		invCtx,
+		withAIToolScope(invCtx, srv.ID),
 		largeURL,
 		largeKey,
 		largeModel,
@@ -1381,7 +1385,7 @@ func (ao *AIOpsClass) TriggerManualPatrol() error {
 请输出一份简明扼要的中文 Markdown 巡检简报：
 1. 在线/离线机器概况；
 2. 指出资源占用最高的前 2~3 台机器（CPU/内存/硬盘）以及是否健康；
-3. 如果有离线机器或负载偏高的机器，提醒管理员关注。`, len(briefs), string(fleetJSON))
+3. 如果有离线机器或负载偏高的机器，提醒管理员关注。`, len(briefs), wrapUntrustedOutput(string(fleetJSON)))
 
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		reply, err := callOpenAICompatible(ctx, smallURL, smallKey, smallModel, []llmChatMessage{

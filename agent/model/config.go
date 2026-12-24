@@ -27,6 +27,7 @@ type FallbackEndpoint struct {
 	TLS         bool   `koanf:"tls" json:"tls,omitempty" yaml:"tls,omitempty"`
 	InsecureTLS bool   `koanf:"insecure_tls" json:"insecure_tls,omitempty" yaml:"insecure_tls,omitempty"`
 	Standby     bool   `koanf:"standby" json:"standby,omitempty" yaml:"standby,omitempty"`
+	CertPin     string `koanf:"cert_pin" json:"cert_pin,omitempty" yaml:"cert_pin,omitempty"`
 }
 
 //go:generate go run gen/gen.go -type=AgentConfig
@@ -41,6 +42,11 @@ type AgentConfig struct {
 	FallbackTLS         bool               `koanf:"fallback_tls" json:"fallback_tls,omitempty"`
 	FallbackInsecureTLS bool               `koanf:"fallback_insecure_tls" json:"fallback_insecure_tls,omitempty"`
 	FallbackServers     []FallbackEndpoint `koanf:"fallback_servers" json:"fallback_servers,omitempty"`
+
+	// CertPin is the hex SHA-256 of the certificate Server must present. It makes
+	// insecure_tls safe for a relay, whose self-signed certificate no CA vouches for.
+	CertPin         string `koanf:"cert_pin" json:"cert_pin,omitempty"`
+	FallbackCertPin string `koanf:"fallback_cert_pin" json:"fallback_cert_pin,omitempty"`
 
 	HardDrivePartitionAllowlist []string        `koanf:"hard_drive_partition_allowlist" json:"hard_drive_partition_allowlist,omitempty"`
 	NICAllowlist                map[string]bool `koanf:"nic_allowlist" json:"nic_allowlist,omitempty"`

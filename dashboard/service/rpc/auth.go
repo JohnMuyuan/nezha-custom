@@ -55,7 +55,7 @@ func (a *authHandler) check(ctx context.Context) (uint64, error) {
 		// with a malformed/missing UUID otherwise bypasses
 		// WAFBlockReasonTypeAgentAuthFail entirely and gets unbounded
 		// retries (TestAuthBadSecret*InvalidUUIDStillIncrementsAgentAuthFailWAF).
-		model.BlockIP(singleton.DB, ip, model.WAFBlockReasonTypeAgentAuthFail, model.BlockIDgRPC)
+		recordAgentAuthFailure(ip)
 		return 0, status.Error(codes.Unauthenticated, "客户端 UUID 不合法")
 	}
 
@@ -149,7 +149,7 @@ func (a *authHandler) check(ctx context.Context) (uint64, error) {
 	userId, ok := singleton.AgentSecretToUserId[clientSecret]
 	if !ok {
 		singleton.UserLock.RUnlock()
-		model.BlockIP(singleton.DB, ip, model.WAFBlockReasonTypeAgentAuthFail, model.BlockIDgRPC)
+		recordAgentAuthFailure(ip)
 		return 0, status.Error(codes.Unauthenticated, "客户端认证失败")
 	}
 	singleton.UserLock.RUnlock()
@@ -177,6 +177,15 @@ func (a *authHandler) check(ctx context.Context) (uint64, error) {
 	}
 
 	return clientID, nil
+}
+
+// recordAgentAuthFailure feeds the WAF, except for relay addresses: all agents
+// behind a relay share one, and secrets are far too long to be guessed.
+func recordAgentAuthFailure(ip string) {
+	if singleton.AgentRelayShared.IsRelayIP(ip) {
+		return
+	}
+	model.BlockIP(singleton.DB, ip, model.WAFBlockReasonTypeAgentAuthFail, model.BlockIDgRPC)
 }
 
 func firstMetadataValue(md metadata.MD, keys ...string) string {

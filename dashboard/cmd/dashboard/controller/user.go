@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -68,6 +69,10 @@ func updateProfile(c *gin.Context) (any, error) {
 		if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(pf.OriginalPassword)); err != nil {
 			return nil, singleton.Localizer.ErrorT("incorrect password")
 		}
+	} else if pf.NewPassword != "" {
+		if err := requireRecentLogin(c); err != nil {
+			return nil, err
+		}
 	}
 
 	// Optional profile fields must not silently replace credentials with empty values.
@@ -111,6 +116,11 @@ func updateProfile(c *gin.Context) (any, error) {
 		}
 		for _, id := range tokenIDs {
 			patConnectionRegistryShared.revokeToken(id)
+		}
+		// Devices trusted under the old password must pass the second factor again.
+		if err := singleton.DB.Model(&model.TrustedDevice{}).Where("user_id = ? AND revoked_at IS NULL", user.ID).
+			Update("revoked_at", time.Now()).Error; err != nil {
+			return nil, newGormError("%v", err)
 		}
 	}
 

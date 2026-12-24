@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"log"
 	"math/big"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,6 +31,8 @@ const (
 	relayModeTLS              = "tls"
 	defaultRelayCertDir       = "/opt/nezha/relay"
 	defaultRelayMaxConns      = 128
+	defaultRelayMaxConnsPerIP = 32
+	relayHandshakeTimeout     = 10 * time.Second
 	defaultRelayMaxUDPSess    = 256
 	defaultRelayUDPIdle       = 3 * time.Minute
 	defaultRelayDialTimeout   = 10 * time.Second
@@ -155,10 +160,44 @@ func runRelay(ctx context.Context, cfg relayConfig) error {
 type relayConnTracker struct {
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
+	perIP map[string]int
+}
+
+// acquireIP bounds the slots of one source: the port is public, and without a
+// bound a single stranger could hold every slot and cut off all agents.
+func (t *relayConnTracker) acquireIP(ip string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.perIP[ip] >= defaultRelayMaxConnsPerIP {
+		return false
+	}
+	t.perIP[ip]++
+	return true
+}
+
+func (t *relayConnTracker) releaseIP(ip string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.perIP[ip]--; t.perIP[ip] <= 0 {
+		delete(t.perIP, ip)
+	}
+}
+
+// relaySourceIP groups an IPv6 /64, which one user normally holds entirely.
+func relaySourceIP(addr net.Addr) string {
+	ap, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	ip := ap.Addr().Unmap().WithZone("")
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
 }
 
 func newRelayConnTracker() *relayConnTracker {
-	return &relayConnTracker{conns: make(map[net.Conn]struct{})}
+	return &relayConnTracker{conns: make(map[net.Conn]struct{}), perIP: make(map[string]int)}
 }
 
 func (t *relayConnTracker) add(c net.Conn) {
@@ -223,9 +262,15 @@ func serveRelayTCP(ctx context.Context, ln net.Listener, cfg relayConfig, tracke
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		source := relaySourceIP(clientConn.RemoteAddr())
+		if !tracker.acquireIP(source) {
+			_ = clientConn.Close()
+			continue
+		}
 		select {
 		case sem <- struct{}{}:
 		default:
+			tracker.releaseIP(source)
 			log.Printf("NEZHA-RELAY>> tcp max connections (%d) reached, dropping %s", cfg.MaxConns, clientConn.RemoteAddr())
 			_ = clientConn.Close()
 			continue
@@ -234,6 +279,7 @@ func serveRelayTCP(ctx context.Context, ln net.Listener, cfg relayConfig, tracke
 		go func(src net.Conn) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer tracker.releaseIP(source)
 			pipeRelayTCP(ctx, src, cfg.Upstream, cfg.DialTimeout, tracker)
 		}(clientConn)
 	}
@@ -245,7 +291,19 @@ func pipeRelayTCP(ctx context.Context, src net.Conn, upstream string, dialTimeou
 		tracker.remove(src)
 		_ = src.Close()
 	}()
-	enableTCPKeepAlive(src)
+	if tlsConn, ok := src.(*tls.Conn); ok {
+		// Accept does not handshake. Do it here with a deadline, before spending
+		// an upstream connection on a peer that never speaks TLS.
+		handshakeCtx, cancel := context.WithTimeout(ctx, relayHandshakeTimeout)
+		err := tlsConn.HandshakeContext(handshakeCtx)
+		cancel()
+		if err != nil {
+			return
+		}
+		enableTCPKeepAlive(tlsConn.NetConn())
+	} else {
+		enableTCPKeepAlive(src)
+	}
 
 	dialer := net.Dialer{Timeout: dialTimeout, KeepAlive: defaultRelayKeepAlive}
 	dst, err := dialer.DialContext(ctx, "tcp", upstream)
@@ -451,7 +509,7 @@ func loadOrCreateRelayCert(certDir, listenAddr string) (tls.Certificate, error) 
 	certPath := filepath.Join(certDir, "cert.pem")
 	keyPath := filepath.Join(certDir, "key.pem")
 	if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
-		return cert, nil
+		return cert, writeRelayCertPin(certDir, cert)
 	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -498,5 +556,15 @@ func loadOrCreateRelayCert(certDir, listenAddr string) (tls.Certificate, error) 
 		return tls.Certificate{}, err
 	}
 	_ = os.Chmod(keyPath, 0600)
-	return tls.X509KeyPair(certPEM, keyPEM)
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return cert, writeRelayCertPin(certDir, cert)
+}
+
+// writeRelayCertPin publishes the fingerprint the dashboard hands to agents.
+func writeRelayCertPin(certDir string, cert tls.Certificate) error {
+	sum := sha256.Sum256(cert.Certificate[0])
+	return os.WriteFile(filepath.Join(certDir, "cert.sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0644)
 }

@@ -33,6 +33,9 @@ type AgentRelayNode struct {
 	Status        string     `gorm:"size:24;not null;default:'idle'" json:"status"`
 	LastMessage   string     `gorm:"type:text" json:"last_message"`
 	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	// CertPin is the SHA-256 of the relay's self-signed certificate (TLS mode).
+	// Agents verify it, because no CA vouches for the relay.
+	CertPin string `gorm:"size:64" json:"cert_sha256,omitempty"`
 }
 
 // AgentRelayRoute records the desired relay assignment for a managed server.

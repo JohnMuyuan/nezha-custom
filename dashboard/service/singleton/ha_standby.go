@@ -3,6 +3,8 @@ package singleton
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,6 +38,8 @@ const (
 	haWatchdogDefaultThreshold  = 3
 	haHeaderTimestamp           = "X-Nezha-HA-Timestamp"
 	haHeaderSignature           = "X-Nezha-HA-Signature"
+	haHeaderEncoding            = "X-Nezha-HA-Encoding"
+	haEncodingSealed            = "aes-256-gcm"
 )
 
 var HAStandbyShared *HAStandbyClass
@@ -63,6 +67,10 @@ type HAStandbyClass struct {
 	presenceMu      sync.RWMutex
 	standbyPresence map[uint64]model.HAStandbyPresenceEntry
 	fetchedPresence map[uint64]model.HAStandbyPresenceEntry
+
+	// applyMu serializes received snapshots; lastApplied is the newest one.
+	applyMu     sync.Mutex
+	lastApplied time.Time
 
 	httpClient *http.Client
 	notifyFn   func(text string) bool
@@ -380,11 +388,7 @@ func (s *HAStandbyClass) FetchStandbyPresence(ctx context.Context) error {
 	req.Header.Set(haHeaderTimestamp, strconv.FormatInt(ts, 10))
 	req.Header.Set(haHeaderSignature, sig)
 
-	client := s.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := withoutRedirects(s.httpClient).Do(req)
 	if err != nil {
 		return err
 	}
@@ -640,6 +644,14 @@ func (s *HAStandbyClass) PushSyncToStandby(ctx context.Context) error {
 		s.recordSyncResult(false, err.Error())
 		return err
 	}
+	sealed := u.Scheme == "http"
+	if sealed {
+		// The snapshot carries password hashes, TOTP secrets and the agent secret.
+		if body, err = sealHASyncBody(token, body); err != nil {
+			s.recordSyncResult(false, err.Error())
+			return err
+		}
+	}
 	ts := s.now().Unix()
 	sig := SignHASyncBody(token, ts, body)
 
@@ -650,14 +662,13 @@ func (s *HAStandbyClass) PushSyncToStandby(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if sealed {
+		req.Header.Set(haHeaderEncoding, haEncodingSealed)
+	}
 	req.Header.Set(haHeaderTimestamp, strconv.FormatInt(ts, 10))
 	req.Header.Set(haHeaderSignature, sig)
 
-	client := s.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := withoutRedirects(s.httpClient).Do(req)
 	if err != nil {
 		s.recordSyncResult(false, err.Error())
 		return err
@@ -683,6 +694,89 @@ func (s *HAStandbyClass) recordSyncResult(ok bool, msg string) {
 	s.lastSyncOK = ok
 	s.lastSyncMessage = msg
 	s.mu.Unlock()
+}
+
+// haSyncAEAD derives the payload cipher from the shared token.
+func haSyncAEAD(token string) (cipher.AEAD, error) {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("nezha-ha-sync-encryption-v1"))
+	block, err := aes.NewCipher(mac.Sum(nil))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func sealHASyncBody(token string, body []byte) ([]byte, error) {
+	aead, err := haSyncAEAD(token)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return aead.Seal(nonce, nonce, body, nil), nil
+}
+
+func openHASyncBody(token string, sealed []byte) ([]byte, error) {
+	aead, err := haSyncAEAD(token)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < aead.NonceSize() {
+		return nil, errors.New("同步数据不完整")
+	}
+	return aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
+}
+
+// withoutRedirects returns a client that never forwards the snapshot, which holds
+// every credential of the dashboard, to another address.
+func withoutRedirects(client *http.Client) *http.Client {
+	copied := http.Client{Timeout: 15 * time.Second}
+	if client != nil {
+		copied = *client
+	}
+	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &copied
+}
+
+// ReceiveSync decodes and applies a snapshot whose signature has been verified.
+// The signature stays valid for some minutes, so an observer could send an older
+// snapshot again and bring back a revoked credential: only a snapshot newer than
+// the last one applied is accepted.
+func (s *HAStandbyClass) ReceiveSync(body []byte, encoding string) (model.HASyncPayload, error) {
+	var payload model.HASyncPayload
+	switch encoding {
+	case "":
+	case haEncodingSealed:
+		opened, err := openHASyncBody(strings.TrimSpace(Conf.HA.StandbySyncToken), body)
+		if err != nil {
+			return payload, errors.New("同步数据解密失败")
+		}
+		body = opened
+	default:
+		return payload, errors.New("不支持的同步数据编码，请将主备面板升级到同一版本")
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return payload, errors.New("同步数据 JSON 解析失败")
+	}
+	if payload.SchemaVersion != haSyncSchemaVersion {
+		return payload, errors.New("主备同步数据版本不一致，请将主备面板升级到同一版本")
+	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	if age := s.now().Sub(payload.GeneratedAt); age > haSyncMaxSkewSeconds*time.Second || age < -haSyncMaxSkewSeconds*time.Second {
+		return payload, errors.New("同步数据已过期")
+	}
+	if !payload.GeneratedAt.After(s.lastApplied) {
+		return payload, errors.New("同步数据早于已应用的版本，已拒绝重放")
+	}
+	if err := s.ApplySyncPayload(payload); err != nil {
+		return payload, err
+	}
+	s.lastApplied = payload.GeneratedAt
+	return payload, nil
 }
 
 // ApplySyncPayload atomically reconciles Standby's SQLite and live memory state
@@ -830,19 +924,22 @@ func (s *HAStandbyClass) ApplySyncPayload(payload model.HASyncPayload) error {
 	}
 
 	if Conf != nil {
-		needSave := false
-		if payload.AgentSecretKey != "" && Conf.AgentSecretKey != payload.AgentSecretKey {
-			Conf.AgentSecretKey = payload.AgentSecretKey
-			needSave = true
-		}
-		if payload.Language != "" && Conf.Language != payload.Language {
-			Conf.Language = payload.Language
-			needSave = true
-		}
-		if needSave {
-			if saveErr := Conf.Save(); saveErr != nil {
-				log.Printf("NEZHA>> HA standby config save warning: %v", saveErr)
+		if saveErr := Conf.WithWriteLock(func(save func() error) error {
+			changed := false
+			if payload.AgentSecretKey != "" && Conf.AgentSecretKey != payload.AgentSecretKey {
+				Conf.AgentSecretKey = payload.AgentSecretKey
+				changed = true
 			}
+			if payload.Language != "" && Conf.Language != payload.Language {
+				Conf.Language = payload.Language
+				changed = true
+			}
+			if !changed {
+				return nil
+			}
+			return save()
+		}); saveErr != nil {
+			log.Printf("NEZHA>> HA standby config save warning: %v", saveErr)
 		}
 	}
 
@@ -880,30 +977,12 @@ func countOnlineServers(now time.Time) (online, total int) {
 	return online, total
 }
 
-func (s *HAStandbyClass) BuildHealthResponse() model.HAHealthResponse {
-	now := s.now()
-	online, total := countOnlineServers(now)
+func (s *HAStandbyClass) BuildPublicHealth() model.HAHealthResponse {
 	mode := "primary"
 	if IsStandbyMode() {
 		mode = "standby"
 	}
-	breakerState := model.HABreakerStateClosed
-	breakerOpen := false
-	if HAGuardShared != nil && !IsStandbyMode() {
-		_, _, _, _, bs, _, _, _, _, _, _, _, _ := HAGuardShared.Snapshot()
-		breakerState = bs
-		breakerOpen = bs == model.HABreakerStateOpen || bs == model.HABreakerStateGrace
-	}
-	return model.HAHealthResponse{
-		Status:        "ok",
-		Mode:          mode,
-		Version:       Version,
-		BootTime:      DashboardBootTime,
-		OnlineServers: online,
-		TotalServers:  total,
-		BreakerState:  breakerState,
-		BreakerOpen:   breakerOpen,
-	}
+	return model.HAHealthResponse{Status: "ok", Mode: mode}
 }
 
 func maskSecretToken(tok string) string {

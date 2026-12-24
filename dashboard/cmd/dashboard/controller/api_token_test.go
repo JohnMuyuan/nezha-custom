@@ -622,7 +622,7 @@ func TestCreateAPIToken_RejectsUnknownResourceWildcard(t *testing.T) {
 // the streams it opened must be dropped.
 func TestAPITokenAuthMW_RejectedAfterOwnerCredentialChange(t *testing.T) {
 	defer setupAPITokenTest(t)()
-	require.NoError(t, singleton.DB.AutoMigrate(&model.Oauth2Bind{}, &model.JWTSession{}))
+	require.NoError(t, singleton.DB.AutoMigrate(&model.Oauth2Bind{}, &model.JWTSession{}, &model.PasskeyCredential{}, &model.TrustedDevice{}))
 
 	originalUserInfoMap, originalAgentSecretToUserID := singleton.UserInfoMap, singleton.AgentSecretToUserId
 	originalRegistry := patConnectionRegistryShared

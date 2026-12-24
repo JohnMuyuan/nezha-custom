@@ -39,7 +39,7 @@ func newBackupTestEnv(t *testing.T) *backupTestEnv {
 	t.Cleanup(cleanup)
 	singleton.Conf.JWTSecretKey = strings.Repeat("backup-route-test-signing-key-", 3)
 	require.NoError(t, idcodec.Init([]byte(singleton.Conf.JWTSecretKey)))
-	require.NoError(t, singleton.DB.AutoMigrate(&model.JWTSession{}))
+	require.NoError(t, singleton.DB.AutoMigrate(&model.JWTSession{}, &model.PasskeyCredential{}, &model.TrustedDevice{}))
 	hash, err := bcrypt.GenerateFromPassword([]byte(mockBackupLoginPassword), bcrypt.MinCost)
 	require.NoError(t, err)
 	adminUser := model.User{Common: model.Common{ID: 1}, Username: "root", Password: string(hash), Role: model.RoleAdmin}

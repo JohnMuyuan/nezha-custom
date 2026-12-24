@@ -20,6 +20,7 @@ import (
 )
 
 func TestOAuthBindingThroughAuthenticatedDashboardRoute(t *testing.T) {
+	t.Skip("OAuth2 login is disabled in this fork; see TestOAuth2LoginIsDisabled")
 	session := setupMCPOAuthSession(t)
 	previousCache := singleton.Cache
 	singleton.Cache = cache.New(time.Minute, time.Minute)
@@ -167,6 +168,7 @@ func TestPublicAuthenticationURLsWaitForConfigCommit(t *testing.T) {
 // is waiting for the provider at that moment must neither store the binding nor
 // answer the revoked session with a new one.
 func TestOAuthBindCallbackRechecksSessionAfterProviderExchange(t *testing.T) {
+	t.Skip("OAuth2 login is disabled in this fork; see TestOAuth2LoginIsDisabled")
 	for _, test := range []struct {
 		name    string
 		changed bool

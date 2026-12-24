@@ -63,5 +63,5 @@ func TestReservedUserCannotBeDeleted(t *testing.T) {
 	context := ctxAsMemberWithBody(999, []uint64{0})
 	context.Set(model.CtxKeyAuthorizedUser, &model.User{Common: model.Common{ID: 999}, Role: model.RoleAdmin})
 	_, err := batchDeleteUser(context)
-	require.ErrorContains(t, err, "reserved user")
+	require.ErrorContains(t, err, "单管理员模式", "this fork refuses account deletion altogether")
 }

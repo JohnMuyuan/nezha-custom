@@ -35,6 +35,7 @@ var (
 	AgentRelayShared *AgentRelayClass
 
 	relayHostnameRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	relayPinRE      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	relayNonceRE    = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	relaySemverRE   = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-custom\.(\d+))?`)
 )
@@ -205,6 +206,43 @@ func defaultDirectEndpoint() (string, bool) {
 		port = "443"
 	}
 	return net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "["), port), useTLS
+}
+
+// checkedDirectEndpoint is defaultDirectEndpoint for use in scripts. install_host
+// is free text in the settings, and these scripts run as root on every server.
+func checkedDirectEndpoint() (string, bool, error) {
+	raw, useTLS := defaultDirectEndpoint()
+	clean, err := validateRelayHostPort(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("系统设置中的「Agent 对接地址」无效，已拒绝下发：%w", err)
+	}
+	return clean, useTLS, nil
+}
+
+// IsRelayIP reports whether ip belongs to a configured relay node. Every agent
+// behind a relay shares that address, so blocking it for one bad login would let
+// a stranger who dials the relay cut all of them off.
+func (ar *AgentRelayClass) IsRelayIP(ip string) bool {
+	ip = normalizeRelayIP(ip)
+	if ar == nil || ip == "" || DB == nil {
+		return false
+	}
+	var nodes []model.AgentRelayNode
+	if DB.Select("server_id", "public_host").Where("enabled = ?", true).Find(&nodes).Error != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if normalizeRelayIP(n.PublicHost) == ip || ar.GetConnectingIP(n.ServerID) == ip {
+			return true
+		}
+		if ServerShared != nil {
+			if srv, ok := ServerShared.Get(n.ServerID); ok && srv != nil && srv.GeoIP != nil &&
+				(normalizeRelayIP(srv.GeoIP.IP.IPv4Addr) == ip || normalizeRelayIP(srv.GeoIP.IP.IPv6Addr) == ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func randomRelayNonce() (string, error) {
@@ -750,6 +788,9 @@ func (ar *AgentRelayClass) DeployNode(ctx context.Context, nodeID uint64) (model
 				if strings.HasPrefix(part, "fw=") {
 					fwNote = strings.TrimPrefix(part, "fw=")
 				}
+				if pin, ok := strings.CutPrefix(part, "pin="); ok && (pin == "" || relayPinRE.MatchString(pin)) {
+					node.CertPin = pin
+				}
 			}
 		}
 	}
@@ -852,6 +893,7 @@ type haFallbackSpec struct {
 	TLS         bool
 	InsecureTLS bool
 	Standby     bool
+	CertPin     string
 }
 
 type clientTargetParams struct {
@@ -862,6 +904,8 @@ type clientTargetParams struct {
 	fallbackServer   string
 	fallbackTLS      bool
 	fallbackInsecure bool
+	certPin          string
+	fallbackPin      string
 	fallbackServers  []haFallbackSpec
 	wantDirect       bool
 	relayNode        *model.AgentRelayNode
@@ -879,10 +923,11 @@ func (ar *AgentRelayClass) BuildFailoverPoolForServer(serverID uint64, primaryEn
 	}
 	out := make([]haFallbackSpec, 0, 4)
 	add := func(spec haFallbackSpec) {
-		spec.Server = strings.TrimSpace(spec.Server)
-		if spec.Server == "" {
+		clean, err := validateRelayHostPort(spec.Server)
+		if err != nil {
 			return
 		}
+		spec.Server = clean
 		key := strings.ToLower(spec.Server)
 		if _, dup := seen[key]; dup {
 			return
@@ -908,6 +953,7 @@ func (ar *AgentRelayClass) BuildFailoverPoolForServer(serverID uint64, primaryEn
 					TLS:         useTLS,
 					InsecureTLS: useTLS,
 					Standby:     false,
+					CertPin:     n.CertPin,
 				})
 			}
 		}
@@ -947,12 +993,18 @@ func formatFallbackServersYAML(specs []haFallbackSpec) string {
 		if s.Standby {
 			b.WriteString("    standby: true\n")
 		}
+		if relayPinRE.MatchString(s.CertPin) {
+			fmt.Fprintf(&b, "    cert_pin: %q\n", s.CertPin)
+		}
 	}
 	return b.String()
 }
 
 func (ar *AgentRelayClass) resolveClientTarget(serverID uint64, relayNodeID *uint64) (clientTargetParams, error) {
-	directAddr, directTLS := defaultDirectEndpoint()
+	directAddr, directTLS, err := checkedDirectEndpoint()
+	if err != nil {
+		return clientTargetParams{}, err
+	}
 	if relayNodeID == nil || *relayNodeID == 0 {
 		pool := ar.BuildFailoverPoolForServer(serverID, directAddr)
 		p := clientTargetParams{
@@ -966,6 +1018,7 @@ func (ar *AgentRelayClass) resolveClientTarget(serverID uint64, relayNodeID *uin
 			p.fallbackServer = pool[0].Server
 			p.fallbackTLS = pool[0].TLS
 			p.fallbackInsecure = pool[0].InsecureTLS
+			p.fallbackPin = pool[0].CertPin
 		}
 		return p, nil
 	}
@@ -993,6 +1046,7 @@ func (ar *AgentRelayClass) resolveClientTarget(serverID uint64, relayNodeID *uin
 		p.tls = true
 		p.insecureTLS = true
 		p.disableUDP = true
+		p.certPin = node.CertPin
 		p.summary = fmt.Sprintf("经由 %s (%s · TLS 加密)", serverDisplayName(node.ServerID), endpoint)
 	} else {
 		p.tls = false
@@ -1302,7 +1356,15 @@ if command -v ss >/dev/null 2>&1; then
   fi
 fi
 
-echo "RELAY_OK|listen=:${PORT}|mode=${MODE}|fw=${FW_NOTE}"
+PIN=""
+if [ "$MODE" = "tls" ]; then
+  i=0
+  while [ ! -s "$CERT_DIR/cert.sha256" ] && [ "$i" -lt 3 ]; do sleep 1; i=$((i + 1)); done
+fi
+if [ "$MODE" = "tls" ] && [ -r "$CERT_DIR/cert.sha256" ]; then
+  PIN="$(tr -cd '0-9a-f' < "$CERT_DIR/cert.sha256" | head -c 64)"
+fi
+echo "RELAY_OK|listen=:${PORT}|mode=${MODE}|pin=${PIN}|fw=${FW_NOTE}"
 `, port, upstream, mode, udpRule)
 }
 
@@ -1456,10 +1518,13 @@ PROBE_PORT='%s'
 NEW_TLS='%s'
 NEW_INSECURE='%s'
 NEW_DISABLE_UDP='%s'
+NEW_PIN='%s'
 FB_SERVER='%s'
 FB_TLS='%s'
 FB_INSECURE='%s'
-FB_LIST_FILE="/tmp/.nezha-fb-list.$$"
+FB_PIN='%s'
+umask 077
+FB_LIST_FILE="$(mktemp)"
 cat > "$FB_LIST_FILE" <<'FBLIST'
 %sFBLIST
 trap 'rm -f "$FB_LIST_FILE"' EXIT
@@ -1509,6 +1574,8 @@ write_cfg() {
     -v fbs="$FB_SERVER" \
     -v fbt="$FB_TLS" \
     -v fbi="$FB_INSECURE" \
+    -v pin="$NEW_PIN" \
+    -v fbp="$FB_PIN" \
     '
     function setk(k, v) { print k ": " v; seen[k]=1 }
     function q(v) { return "\"" v "\"" }
@@ -1524,8 +1591,10 @@ write_cfg() {
     /^[[:space:]]*fallback_server[[:space:]]*:/ { next }
     /^[[:space:]]*fallback_tls[[:space:]]*:/ { next }
     /^[[:space:]]*fallback_insecure_tls[[:space:]]*:/ { next }
+    /^[[:space:]]*(fallback_)?cert_pin[[:space:]]*:/ { next }
     { print }
     END {
+      if (pin != "") print "cert_pin: " q(pin)
       if (!seen["server"]) print "server: " q(srv)
       if (!seen["tls"]) print "tls: " tls
       if (!seen["insecure_tls"]) print "insecure_tls: " ins
@@ -1534,6 +1603,7 @@ write_cfg() {
         print "fallback_server: " q(fbs)
         print "fallback_tls: " fbt
         print "fallback_insecure_tls: " fbi
+        if (fbp != "") print "fallback_cert_pin: " q(fbp)
       }
     }
     ' "$target" > "$tmp"
@@ -1543,14 +1613,15 @@ write_cfg() {
   chmod 0600 "$tmp"
   mv -f "$tmp" "$target"
 }
-%s`, p.server, targetHost, targetPort, boolStr(p.tls), boolStr(p.insecureTLS), boolStr(p.disableUDP), p.fallbackServer, boolStr(p.fallbackTLS), boolStr(p.fallbackInsecure), fallbackBlock, tail)
+%s`, p.server, targetHost, targetPort, boolStr(p.tls), boolStr(p.insecureTLS), boolStr(p.disableUDP), p.certPin, p.fallbackServer, boolStr(p.fallbackTLS), boolStr(p.fallbackInsecure), p.fallbackPin, fallbackBlock, tail)
 }
 
 func buildFallbackPoolOnlyUpdateScript(specs []haFallbackSpec) string {
 	fbBlock := formatFallbackServersYAML(specs)
-	firstServer, firstTLS, firstInsecure := "", "false", "false"
+	firstServer, firstTLS, firstInsecure, firstPin := "", "false", "false", ""
 	if len(specs) > 0 {
 		firstServer = specs[0].Server
+		firstPin = specs[0].CertPin
 		if specs[0].TLS {
 			firstTLS = "true"
 		}
@@ -1562,7 +1633,9 @@ func buildFallbackPoolOnlyUpdateScript(specs []haFallbackSpec) string {
 FB_SERVER='%s'
 FB_TLS='%s'
 FB_INSECURE='%s'
-FB_LIST_FILE="/tmp/.nezha-ha-fb.$$"
+FB_PIN='%s'
+umask 077
+FB_LIST_FILE="$(mktemp)"
 cat > "$FB_LIST_FILE" <<'FBLIST'
 %sFBLIST
 trap 'rm -f "$FB_LIST_FILE"' EXIT
@@ -1588,6 +1661,7 @@ awk \
   -v fbs="$FB_SERVER" \
   -v fbt="$FB_TLS" \
   -v fbi="$FB_INSECURE" \
+  -v fbp="$FB_PIN" \
   '
   function q(v) { return "\"" v "\"" }
   in_fblist {
@@ -1598,12 +1672,14 @@ awk \
   /^[[:space:]]*fallback_server[[:space:]]*:/ { next }
   /^[[:space:]]*fallback_tls[[:space:]]*:/ { next }
   /^[[:space:]]*fallback_insecure_tls[[:space:]]*:/ { next }
+  /^[[:space:]]*fallback_cert_pin[[:space:]]*:/ { next }
   { print }
   END {
     if (fbs != "") {
       print "fallback_server: " q(fbs)
       print "fallback_tls: " fbt
       print "fallback_insecure_tls: " fbi
+      if (fbp != "") print "fallback_cert_pin: " q(fbp)
     }
   }
   ' "$CFG" > "$TMP"
@@ -1623,7 +1699,7 @@ else
   nohup /bin/sh -c "$RESTART_CMD" >/dev/null 2>&1 </dev/null &
 fi
 echo "HA_FB_OK"
-`, firstServer, firstTLS, firstInsecure, fbBlock)
+`, firstServer, firstTLS, firstInsecure, firstPin, fbBlock)
 }
 
 // PushFailoverPoolToAll atomically updates fallback_servers on selected (or all
@@ -1659,7 +1735,10 @@ func (ar *AgentRelayClass) PushFailoverPoolToAll(ctx context.Context, serverIDs 
 		}
 	}
 
-	directAddr, _ := defaultDirectEndpoint()
+	directAddr, _, err := checkedDirectEndpoint()
+	if err != nil {
+		return model.HAFallbackPushResult{}, err
+	}
 	var targets []*model.Server
 	if len(serverIDs) > 0 {
 		for _, id := range serverIDs {

@@ -73,7 +73,7 @@ func getServerOnlineHistory(c *gin.Context) (*model.OnlineHistoryResponse, error
 		freshTTL, staleTTL = onlineHistoryLongCacheTTL, onlineHistoryLongStaleTTL
 	}
 	cacheKey := fmt.Sprintf("online-history::%s::%p::%d::%d::%d", dbStorageIdentity(), singleton.OnlineHistoryShared, serverID, days, maxDays)
-	cached, err := onlineHistoryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineHistoryResponse, error) {
+	cached, err := onlineHistoryQueryCache.GetOrLoad(requestContext(c), cacheKey, freshTTL, staleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineHistoryResponse, error) {
 		return buildServerOnlineHistory(server, serverID, days, maxDays, time.Now())
 	})
 	if err != nil {
@@ -258,8 +258,8 @@ func getServerOnlineSummary(c *gin.Context) (*model.OnlineSummaryResponse, error
 		}
 	}
 
-	cacheKey := fmt.Sprintf("online-summary::%s::%p::%d::%d::%d::%s", dbStorageIdentity(), singleton.OnlineHistoryShared, days, maxDays, slotCount, serviceResponseCacheKey(c))
-	return onlineSummaryQueryCache.GetOrLoad(c.Request.Context(), cacheKey, onlineSummaryCacheTTL, onlineSummaryCacheStaleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineSummaryResponse, error) {
+	cacheKey := fmt.Sprintf("online-summary::%s::%p::%d::%d::%d::%s::%s", dbStorageIdentity(), singleton.OnlineHistoryShared, days, maxDays, slotCount, serviceResponseCacheKey(c), visibilityKey(visibleIDs))
+	return onlineSummaryQueryCache.GetOrLoad(requestContext(c), cacheKey, onlineSummaryCacheTTL, onlineSummaryCacheStaleTTL, heavyQueryGate, func(_ context.Context) (*model.OnlineSummaryResponse, error) {
 		return buildServerOnlineSummary(visibleServers, visibleIDs, days, maxDays, slotCount, time.Now())
 	})
 }

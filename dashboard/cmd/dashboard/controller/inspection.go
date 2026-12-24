@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -22,33 +24,17 @@ func listServerInspections(c *gin.Context) (map[uint64]*model.InspectionSummary,
 	if singleton.InspectionShared == nil {
 		return map[uint64]*model.InspectionSummary{}, nil
 	}
-	u, authorized := c.Get(model.CtxKeyAuthorizedUser)
-	var isAdmin bool
-	var userID uint64
-	if authorized {
-		user := u.(*model.User)
-		isAdmin = user.Role.IsAdmin()
-		userID = user.ID
-	}
-
 	allowed := make(map[uint64]struct{})
 	for _, server := range singleton.ServerShared.Range {
-		if server == nil {
-			continue
+		if userCanViewServer(c, server) {
+			allowed[server.ID] = struct{}{}
 		}
-		if !authorized && server.HideForGuest {
-			continue
-		}
-		if authorized && !isAdmin && server.HideForGuest && server.UserID != userID {
-			continue
-		}
-		allowed[server.ID] = struct{}{}
 	}
 
 	// Cache per inspection revision + viewer key so repeated homepage loads return
 	// immediately (<1ms) while reflecting new inspection runs instantaneously.
-	cacheKey := fmt.Sprintf("insp::%s::%p::%d::%s", dbStorageIdentity(), singleton.InspectionShared, singleton.InspectionShared.Revision(), serviceResponseCacheKey(c))
-	return inspectionsSummaryCache.GetOrLoad(c.Request.Context(), cacheKey, 60*time.Second, 0, nil, func(_ context.Context) (map[uint64]*model.InspectionSummary, error) {
+	cacheKey := fmt.Sprintf("insp::%s::%p::%d::%s::%s", dbStorageIdentity(), singleton.InspectionShared, singleton.InspectionShared.Revision(), serviceResponseCacheKey(c), visibilityKey(mapIDs(allowed)))
+	return inspectionsSummaryCache.GetOrLoad(requestContext(c), cacheKey, 60*time.Second, 0, nil, func(_ context.Context) (map[uint64]*model.InspectionSummary, error) {
 		return singleton.InspectionShared.ListSummaries(allowed), nil
 	})
 }
@@ -60,23 +46,45 @@ func getServerInspection(c *gin.Context) (*model.ServerInspectionPayload, error)
 		return nil, errors.New("invalid server id")
 	}
 	server, ok := singleton.ServerShared.Get(id)
-	if !ok || server == nil {
+	if !ok || server == nil || !userCanViewServer(c, server) {
 		return nil, errors.New("server not found")
-	}
-	u, authorized := c.Get(model.CtxKeyAuthorizedUser)
-	if !authorized && server.HideForGuest {
-		return nil, errors.New("server not found")
-	}
-	if authorized {
-		user := u.(*model.User)
-		if !user.Role.IsAdmin() && server.HideForGuest && server.UserID != user.ID {
-			return nil, errors.New("server not found")
-		}
 	}
 	if singleton.InspectionShared == nil {
 		return &model.ServerInspectionPayload{ServerID: id}, nil
 	}
-	return singleton.InspectionShared.Get(id), nil
+	payload := singleton.InspectionShared.Get(id)
+	if _, isMember := c.Get(model.CtxKeyAuthorizedUser); !isMember || !server.HasPermission(c) {
+		payload = publicInspection(payload)
+	}
+	return payload, nil
+}
+
+// publicInspection keeps the verdicts a public status page shows and drops what
+// locates the machine: its address, the hops next to it and raw agent errors.
+func publicInspection(payload *model.ServerInspectionPayload) *model.ServerInspectionPayload {
+	public := *payload
+	public.LastError = ""
+	if payload.IPQuality != nil {
+		quality := *payload.IPQuality
+		quality.IP = ""
+		public.IPQuality = &quality
+	}
+	if payload.Backhaul != nil {
+		backhaul := *payload.Backhaul
+		backhaul.Routes = slices.Clone(backhaul.Routes)
+		for i := range backhaul.Routes {
+			hops := make([]string, 0, len(backhaul.Routes[i].Hops))
+			for _, hop := range backhaul.Routes[i].Hops {
+				if addr, err := netip.ParseAddr(hop); err == nil && addr.Is4() && !addr.IsPrivate() {
+					octets := addr.As4()
+					hops = append(hops, fmt.Sprintf("%d.%d.*.*", octets[0], octets[1]))
+				}
+			}
+			backhaul.Routes[i].Hops = slices.Compact(hops)
+		}
+		public.Backhaul = &backhaul
+	}
+	return &public
 }
 
 // POST /api/v1/server/:id/inspection/run (admin required)

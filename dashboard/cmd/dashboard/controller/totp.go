@@ -3,7 +3,9 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -56,9 +58,48 @@ func verifyUserTOTPOrRecoveryCode(user *model.User, rawCode string) bool {
 		return false
 	}
 	code := strings.TrimSpace(rawCode)
-	if code == "" {
+	if code == "" || !totpFailures.allow(user.ID, time.Now()) {
 		return false
 	}
+	ok := matchUserTOTPOrRecoveryCode(user, code)
+	totpFailures.record(user.ID, ok, time.Now())
+	return ok
+}
+
+const (
+	totpMaxFailures   = 8
+	totpFailureWindow = 15 * time.Minute
+)
+
+// totpFailureGuard bounds guesses per account. The WAF counts per address, so on
+// its own it leaves a six-digit code open to a caller with many addresses.
+// Attempts get here only after a correct password or passkey, so strangers
+// cannot lock the administrator out.
+type totpFailureGuard struct {
+	mu       sync.Mutex
+	failures map[uint64][]time.Time
+}
+
+var totpFailures = &totpFailureGuard{failures: make(map[uint64][]time.Time)}
+
+func (g *totpFailureGuard) allow(userID uint64, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failures[userID] = slices.DeleteFunc(g.failures[userID], func(at time.Time) bool { return now.Sub(at) >= totpFailureWindow })
+	return len(g.failures[userID]) < totpMaxFailures
+}
+
+func (g *totpFailureGuard) record(userID uint64, ok bool, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ok {
+		delete(g.failures, userID)
+		return
+	}
+	g.failures[userID] = append(g.failures[userID], now)
+}
+
+func matchUserTOTPOrRecoveryCode(user *model.User, code string) bool {
 
 	// 1. Try 6-digit RFC 6238 TOTP code first
 	if step, ok := totp.Verify(user.TOTPSecret, code, time.Now(), user.TOTPLastUsedStep); ok {
@@ -127,6 +168,8 @@ func setupTOTP(c *gin.Context) (totpSetupResponse, error) {
 		if err := bcrypt.CompareHashAndPassword([]byte(fresh.Password), []byte(form.Password)); err != nil {
 			return totpSetupResponse{}, errors.New("当前登录密码不正确")
 		}
+	} else if err := requireRecentLogin(c); err != nil {
+		return totpSetupResponse{}, err
 	}
 
 	secret, err := totp.GenerateSecret()

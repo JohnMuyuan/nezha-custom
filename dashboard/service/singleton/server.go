@@ -84,13 +84,18 @@ func (s *ServerClass) HotSyncFromDB() {
 		present[row.ID] = struct{}{}
 		nextUUID[row.UUID] = row.ID
 		if existing, ok := s.list[row.ID]; ok && existing != nil {
-			existing.SetUserID(row.UserID)
-			existing.Name = row.Name
-			existing.UUID = row.UUID
-			existing.Note = row.Note
-			existing.PublicNote = row.PublicNote
-			existing.DisplayIndex = row.DisplayIndex
-			existing.HideForGuest = row.HideForGuest
+			// Readers hold the published record without a lock: replace it
+			// instead of changing it under them.
+			updated := existing.RuntimeCopy(existing.RuntimeSnapshot())
+			updated.Name = row.Name
+			updated.UUID = row.UUID
+			updated.Note = row.Note
+			updated.PublicNote = row.PublicNote
+			updated.DisplayIndex = row.DisplayIndex
+			updated.HideForGuest = row.HideForGuest
+			updated.CopyFromRunningServer(existing)
+			updated.SetUserID(row.UserID)
+			s.list[row.ID] = updated
 			continue
 		}
 		inner := &model.Server{

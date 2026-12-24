@@ -39,7 +39,7 @@ const (
 	agentUpgradeMaxConcurrency  = 4
 	agentUpgradeMaxBinaryBytes  = 64 << 20
 	agentUpgradeCmdTimeout      = 3 * time.Minute
-	agentUpgradeVerifyTimeout   = 35 * time.Second
+	agentUpgradeVerifyTimeout   = 70 * time.Second // outlasts the health check and rollback of the upgrade script
 )
 
 var (
@@ -184,7 +184,59 @@ type ghReleaseDTO struct {
 		Name               string `json:"name"`
 		Size               int64  `json:"size"`
 		BrowserDownloadURL string `json:"browser_download_url"`
+		Digest             string `json:"digest"`
 	} `json:"assets"`
+}
+
+var agentUpgradeAssetArch = map[string]string{
+	"nezha-agent_linux_amd64": "amd64",
+	"nezha-agent_linux_arm64": "arm64",
+}
+
+// releaseChecksums returns the SHA-256 of each agent binary as GitHub states it:
+// the asset digest of the release API, or SHA256SUMS.txt fetched from GitHub
+// directly for releases that predate digests.
+func releaseChecksums(ctx context.Context, release *ghReleaseDTO) (map[string]string, error) {
+	sums := make(map[string]string)
+	sumsURL, missing := "", false
+	for _, a := range release.Assets {
+		if a.Name == "SHA256SUMS.txt" {
+			sumsURL = a.BrowserDownloadURL
+		}
+		if _, wanted := agentUpgradeAssetArch[a.Name]; !wanted {
+			continue
+		}
+		if digest, ok := strings.CutPrefix(strings.ToLower(a.Digest), "sha256:"); ok && agentUpgradeSHA256RE.MatchString(digest) {
+			sums[a.Name] = digest
+		} else {
+			missing = true
+		}
+	}
+	if !missing {
+		return sums, nil
+	}
+	if sumsURL == "" {
+		return nil, fmt.Errorf("Release %s 缺少 SHA256SUMS.txt 校验文件", release.TagName)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "nezha-custom-dashboard")
+	resp, err := agentUpgradeHTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("从 GitHub 直连下载 SHA256SUMS.txt 失败（校验值不走镜像）: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("下载 SHA256SUMS.txt 返回 HTTP %d", resp.StatusCode)
+	}
+	for name, sum := range parseSHA256Sums(resp.Body) {
+		if sums[name] == "" {
+			sums[name] = sum
+		}
+	}
+	return sums, nil
 }
 
 func fetchAgentUpgradeRelease(ctx context.Context, tag, mirrorPrefix string, bypassCache bool) (AgentUpgradeRelease, error) {
@@ -258,43 +310,17 @@ func fetchAgentUpgradeRelease(ctx context.Context, tag, mirrorPrefix string, byp
 		chosen = &single
 	}
 
-	var sumsURL string
-	for _, a := range chosen.Assets {
-		if a.Name == "SHA256SUMS.txt" {
-			sumsURL = a.BrowserDownloadURL
-			break
-		}
-	}
-	if sumsURL == "" {
-		return AgentUpgradeRelease{}, fmt.Errorf("Release %s 缺少 SHA256SUMS.txt 校验文件", chosen.TagName)
-	}
-	sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, applyMirrorPrefix(sumsURL, mirrorPrefix), nil)
+	// The mirror prefix is a third party. It may carry the bytes, but the value
+	// they are checked against always comes from GitHub itself; otherwise the
+	// mirror could serve a backdoored binary together with a matching checksum.
+	sums, err := releaseChecksums(ctx, chosen)
 	if err != nil {
 		return AgentUpgradeRelease{}, err
 	}
-	sumReq.Header.Set("User-Agent", "nezha-custom-dashboard")
-	sumResp, err := agentUpgradeHTTP.Do(sumReq)
-	if err != nil {
-		return AgentUpgradeRelease{}, fmt.Errorf("下载 SHA256SUMS.txt 失败: %w", err)
-	}
-	defer sumResp.Body.Close()
-	if sumResp.StatusCode != http.StatusOK {
-		return AgentUpgradeRelease{}, fmt.Errorf("下载 SHA256SUMS.txt 返回 HTTP %d", sumResp.StatusCode)
-	}
-	sums := parseSHA256Sums(sumResp.Body)
-
-	wanted := map[string]string{
-		"nezha-agent_linux_amd64": "amd64",
-		"nezha-agent_linux_arm64": "arm64",
-	}
 	assets := make(map[string]AgentUpgradeAsset)
 	for _, a := range chosen.Assets {
-		arch, ok := wanted[a.Name]
-		if !ok {
-			continue
-		}
-		sha, ok := sums[a.Name]
-		if !ok {
+		arch, ok := agentUpgradeAssetArch[a.Name]
+		if !ok || sums[a.Name] == "" {
 			continue
 		}
 		assets[arch] = AgentUpgradeAsset{
@@ -302,7 +328,7 @@ func fetchAgentUpgradeRelease(ctx context.Context, tag, mirrorPrefix string, byp
 			Name:        a.Name,
 			Size:        a.Size,
 			DownloadURL: a.BrowserDownloadURL,
-			SHA256:      sha,
+			SHA256:      sums[a.Name],
 		}
 	}
 	if len(assets) == 0 {
@@ -502,7 +528,13 @@ func buildAgentUpgradeScript(downloadURL, expectedSHA256 string) (string, error)
 	return fmt.Sprintf(`set -eu
 URL='%s'
 SHA='%s'
-OLD_PID="$(pidof nezha-agent 2>/dev/null | awk '{print $1}' || true)"
+# A relay service runs from the same binary: pick the agent process itself.
+OLD_PID=""
+for p in $(pidof nezha-agent 2>/dev/null || true); do
+  if tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q ' relay '; then continue; fi
+  OLD_PID="$p"
+  break
+done
 BIN=""
 if [ -n "$OLD_PID" ] && [ -r "/proc/$OLD_PID/exe" ]; then
   BIN="$(readlink -f "/proc/$OLD_PID/exe" 2>/dev/null || true)"
@@ -518,6 +550,7 @@ DIR="$(dirname "$BIN")"
 command -v sha256sum >/dev/null 2>&1 || { echo "ERR:sha256sum not found"; exit 1; }
 TMP=""
 READY=""
+SWAPPED="no"
 trap 'rm -f "$TMP" "$READY"' EXIT
 if [ -f "$BIN" ] && [ "$(sha256sum "$BIN" 2>/dev/null | awk '{print $1}')" = "$SHA" ]; then
   chmod 0755 "$BIN"
@@ -544,6 +577,7 @@ else
   fi
   mv -f "$TMP" "$BIN"
   TMP=""
+  SWAPPED="yes"
 fi
 RESTART_SH='
 trap "" HUP
@@ -551,6 +585,7 @@ trap "exit 0" TERM
 touch "$1"
 BIN="$2"
 OLD_PID="$3"
+SWAPPED="$4"
 sleep 1
 do_restart() {
   if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files nezha-agent.service 2>/dev/null | grep -q nezha-agent.service; then
@@ -568,15 +603,52 @@ do_restart() {
   fi
   return 1
 }
-if ! do_restart; then
-  [ -f "$BIN.bak" ] && mv -f "$BIN.bak" "$BIN"
-  do_restart || true
+# The restart command succeeds even if the new binary dies at once. Require one
+# agent process to stay up; a crash loop never keeps the same pid that long.
+stays_up() {
+  # Without the old process to compare with there is nothing to judge by.
+  [ -n "$OLD_PID" ] && command -v pidof >/dev/null 2>&1 || return 0
+  last=""
+  same=0
+  i=0
+  while [ "$i" -lt 45 ]; do
+    cur=""
+    for p in $(pidof nezha-agent 2>/dev/null); do
+      [ "$p" = "$OLD_PID" ] && continue
+      if tr "\0" " " < "/proc/$p/cmdline" 2>/dev/null | grep -q " relay "; then continue; fi
+      cur="$p"
+      break
+    done
+    if [ -n "$cur" ] && [ "$cur" = "$last" ]; then same=$((same + 1)); else same=0; fi
+    [ "$same" -ge 8 ] && return 0
+    last="$cur"
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+if ! do_restart || ! stays_up; then
+  if [ "$SWAPPED" = "yes" ] && [ -f "$BIN.bak" ]; then
+    mv -f "$BIN.bak" "$BIN"
+    do_restart || true
+  fi
 fi
 '
 READY="$DIR/.nezha-agent.ready.$$"
 rm -f "$READY"
-if command -v setsid >/dev/null 2>&1; then
-  setsid sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
+# A child of the agent dies with its cgroup when systemd restarts the service,
+# before it can check the result. Run the helper as its own unit if possible.
+if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 &&
+  systemd-run --collect --no-block /bin/sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" "$SWAPPED" >/dev/null 2>&1; then
+  i=0
+  while [ ! -f "$READY" ] && [ "$i" -lt 10 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  rm -f "$READY"
+  READY=""
+elif command -v setsid >/dev/null 2>&1; then
+  setsid sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" "$SWAPPED" >/dev/null 2>&1 </dev/null &
   i=0
   while [ ! -f "$READY" ] && [ "$i" -lt 40 ]; do
     sleep 0.05 2>/dev/null || sleep 1
@@ -588,7 +660,7 @@ elif command -v systemd-run >/dev/null 2>&1; then
   systemd-run --no-block --on-active=1s systemctl restart nezha-agent >/dev/null 2>&1 || true
   READY=""
 else
-  nohup sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" >/dev/null 2>&1 </dev/null &
+  nohup sh -c "$RESTART_SH" _ "$READY" "$BIN" "$OLD_PID" "$SWAPPED" >/dev/null 2>&1 </dev/null &
   sleep 1
   READY=""
 fi
@@ -889,6 +961,16 @@ func upgradeSingleServer(job *AgentUpgradeJob, idx int, serverID uint64, release
 				})
 				return
 			}
+		}
+	}
+	if cur, ok := singleton.ServerShared.Get(serverID); ok && cur != nil && oldVer != release.Version {
+		if curSnap := cur.RuntimeSnapshot(); curSnap.Reporting && curSnap.Host != nil && curSnap.Host.Version == oldVer {
+			log.Printf("NEZHA>> agent-upgrade server=%d (%s) status=failed: still running %s", serverID, srv.Name, oldVer)
+			updateUpgradeJobRow(job, idx, func(r *AgentUpgradeServerResult) {
+				r.Status = "failed"
+				r.Message = "节点仍在运行旧版本 " + oldVer + "（新版本未能稳定启动时会自动回滚），请登录节点查看日志"
+			})
+			return
 		}
 	}
 	log.Printf("NEZHA>> agent-upgrade server=%d (%s) status=dispatched (verify timeout after %s)", serverID, srv.Name, agentUpgradeVerifyTimeout)

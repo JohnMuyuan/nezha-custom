@@ -319,12 +319,14 @@ func TestQueryServiceHistoryFromDBGuestRestrictions(t *testing.T) {
 	require.Len(t, resp1d.Servers, 1)
 	assert.Equal(t, uint64(1), resp1d.Servers[0].ServerID)
 
-	// Guest is rejected for 7d and 30d on both endpoints.
+	// This fork opens 7d and 30d to guests; hidden servers stay hidden there too.
 	for _, period := range []string{"7d", "30d"} {
-		_, err := getServiceHistory(newHistoryGinContext(svc.ID, period, nil))
-		require.Error(t, err, "guest getServiceHistory period=%s", period)
-		_, err = listServerServices(newHistoryGinContext(1, period, nil))
-		require.Error(t, err, "guest listServerServices period=%s", period)
+		resp, err := getServiceHistory(newHistoryGinContext(svc.ID, period, nil))
+		require.NoError(t, err, "guest getServiceHistory period=%s", period)
+		require.Len(t, resp.Servers, 1)
+		assert.Equal(t, uint64(1), resp.Servers[0].ServerID)
+		_, err = listServerServices(newHistoryGinContext(2, period, nil))
+		require.Error(t, err, "guest listServerServices of a hidden server, period=%s", period)
 	}
 }
 
@@ -567,7 +569,8 @@ func TestServiceHistoryChartsBoundQueriesAndHideDatabaseErrors(t *testing.T) {
 		CreatedAt: time.Now().UTC().Add(-10 * time.Minute), ServiceID: svc.ID, ServerID: 1, AvgDelay: 12, Up: 2,
 	}).Error)
 
-	// A request that has gone away cancels the query.
+	// The answer is cached for every viewer, so a request that has gone away does
+	// not cancel the query; defaultHeavyQueryLoadTimeout and the gate bound it.
 	cancelled := func(c *gin.Context) *gin.Context {
 		ctx, cancel := context.WithCancel(c.Request.Context())
 		cancel()
@@ -575,11 +578,12 @@ func TestServiceHistoryChartsBoundQueriesAndHideDatabaseErrors(t *testing.T) {
 		return c
 	}
 	_, err := getServiceHistory(cancelled(newHistoryGinContext(svc.ID, "1d", nil)))
-	require.ErrorIs(t, unwrapGormError(t, err), context.Canceled)
+	require.NoError(t, err)
 	_, err = listServerServices(cancelled(newHistoryGinContext(1, "1d", nil)))
-	require.ErrorIs(t, unwrapGormError(t, err), context.Canceled)
+	require.NoError(t, err)
 
 	// SQLite's error text stays in the log.
+	resetQueryCachesForTest()
 	require.NoError(t, singleton.DB.Exec("DROP TABLE service_histories").Error)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

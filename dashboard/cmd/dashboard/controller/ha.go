@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,13 +15,12 @@ import (
 func getHAHealth(c *gin.Context) {
 	if singleton.HAStandbyShared == nil {
 		c.JSON(http.StatusOK, model.HAHealthResponse{
-			Status:  "ok",
-			Mode:    "primary",
-			Version: singleton.Version,
+			Status: "ok",
+			Mode:   "primary",
 		})
 		return
 	}
-	c.JSON(http.StatusOK, singleton.HAStandbyShared.BuildHealthResponse())
+	c.JSON(http.StatusOK, singleton.HAStandbyShared.BuildPublicHealth())
 }
 
 // POST /api/v1/ha/standby-sync — HMAC-authenticated Primary -> Standby hot sync receiver.
@@ -44,13 +42,9 @@ func receiveStandbySync(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, model.CommonResponse[any]{Success: false, Error: err.Error()})
 		return
 	}
-	var payload model.HASyncPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		c.JSON(http.StatusBadRequest, model.CommonResponse[any]{Success: false, Error: "同步数据 JSON 解析失败"})
-		return
-	}
-	if err := singleton.HAStandbyShared.ApplySyncPayload(payload); err != nil {
-		c.JSON(http.StatusInternalServerError, model.CommonResponse[any]{Success: false, Error: err.Error()})
+	payload, err := singleton.HAStandbyShared.ReceiveSync(body, c.GetHeader("X-Nezha-HA-Encoding"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, model.CommonResponse[any]{Success: false, Error: err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, model.CommonResponse[any]{

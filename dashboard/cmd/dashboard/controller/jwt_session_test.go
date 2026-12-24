@@ -32,7 +32,7 @@ func setupJWTSessionTest(t *testing.T) (cleanup func()) {
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.JWTSession{}, &model.WAF{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.JWTSession{}, &model.WAF{}, &model.PasskeyCredential{}, &model.TrustedDevice{}))
 	singleton.DB = db
 	singleton.Conf = &singleton.ConfigClass{Config: &model.Config{JWTTimeout: 1}}
 
@@ -321,7 +321,7 @@ func TestAuthenticatorPersistsCurrentTokenVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, singleton.DB.Model(&model.User{}).
 		Where("id = ?", 100).
-		Update("password", string(pw)).Error)
+		Updates(map[string]any{"password": string(pw), "role": model.RoleAdmin}).Error) // single-admin fork
 
 	ctx := newCtxForUser(0, "1.2.3.4", "ua")
 	body, _ := json.Marshal(model.LoginRequest{Username: "victim", Password: "correct horse"})

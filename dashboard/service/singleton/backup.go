@@ -38,6 +38,10 @@ const (
 	maxRestoreBytes      = 512 * 1024 * 1024
 )
 
+const minBackupPassphraseLen = 12
+
+var errPlaintextTelegramBackup = errors.New("备份包含全部服务器的控制密钥，发送到 Telegram 前必须先在「备份与搬家」设置加密密码（至少 12 位，请自行牢记，还原时需要）")
+
 var safeHostCharRegex = regexp.MustCompile(`^[a-zA-Z0-9._:\-\[\]]+$`)
 
 type BackupManifest struct {
@@ -215,7 +219,12 @@ func (b *BackupClass) UpdateConfig(form model.BackupConfigUpdateForm) (model.Bac
 	if form.EncryptPassword == "__CLEAR__" {
 		next.EncryptPassword = ""
 	} else if !model.IsMaskedUnchanged(form.EncryptPassword, next.EncryptPassword) {
-		next.EncryptPassword = strings.TrimSpace(form.EncryptPassword)
+		passphrase := strings.TrimSpace(form.EncryptPassword)
+		if len([]rune(passphrase)) < minBackupPassphraseLen {
+			b.cfgMu.Unlock()
+			return model.BackupConfigView{}, fmt.Errorf("备份加密密码至少需要 %d 位", minBackupPassphraseLen)
+		}
+		next.EncryptPassword = passphrase
 	}
 
 	if form.TelegramBotToken == "__CLEAR__" {
@@ -453,6 +462,18 @@ func (b *BackupClass) SendBackupToTelegram(ctx context.Context, manual bool) (mo
 		return b.GetConfigView(), err
 	}
 
+	if strings.TrimSpace(cfg.EncryptPassword) == "" {
+		// The archive holds the agent secret, the JWT key, TOTP secrets and API
+		// keys: whoever reads that chat could take over every server.
+		b.recordBackupOutcome("error", errPlaintextTelegramBackup.Error(), 0, "", false)
+		if !manual {
+			for _, chatID := range chatIDs {
+				sendTelegramText(ctx, endpoint, token, chatID, "⚠️ 哪吒面板今日自动备份未发送："+errPlaintextTelegramBackup.Error())
+			}
+		}
+		return b.GetConfigView(), errPlaintextTelegramBackup
+	}
+
 	includeTSDB := cfg.IncludeTSDB
 	archiveBytes, filename, encrypted, manifest, err := b.CreateBackupArchive(includeTSDB, cfg.EncryptPassword)
 	if err != nil {
@@ -682,12 +703,15 @@ func (b *BackupClass) RestoreFromArchive(archiveBytes []byte, passphrase string)
 	dataDir := filepath.Dir(DatabaseFilePath)
 	preBackupDir = filepath.Join(dataDir, "pre-restore-"+time.Now().Format("20060102-150405"))
 	_ = os.MkdirAll(preBackupDir, 0700)
+	// In WAL mode the newest writes are not in sqlite.db yet; fold them in first
+	// or the safety copy silently misses them.
+	if DB != nil {
+		if err := DB.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error; err != nil {
+			log.Printf("NEZHA>> Backup restore: WAL checkpoint failed: %v", err)
+		}
+	}
 	_ = copyFileContents(ConfigFilePath, filepath.Join(preBackupDir, "config.yaml"))
 	_ = copyFileContents(DatabaseFilePath, filepath.Join(preBackupDir, "sqlite.db"))
-
-	if DB != nil {
-		_ = DB.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error
-	}
 
 	// Atomically write restored config.yaml and sqlite.db (0600)
 	if err := atomicReplaceFile(ConfigFilePath, cfgData, 0600); err != nil {

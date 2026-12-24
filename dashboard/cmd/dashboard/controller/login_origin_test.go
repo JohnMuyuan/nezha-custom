@@ -115,7 +115,7 @@ func newLoginRouter(t *testing.T) *gin.Engine {
 	singleton.Conf.JWTSecretKey = jwtSessionTestMasterKey
 	pw, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.NoError(t, singleton.DB.Model(&model.User{}).Where("id = ?", 100).Update("password", string(pw)).Error)
+	require.NoError(t, singleton.DB.Model(&model.User{}).Where("id = ?", 100).Updates(map[string]any{"password": string(pw), "role": model.RoleAdmin}).Error)
 
 	mw, err := jwt.New(initParams())
 	require.NoError(t, err)

@@ -93,7 +93,15 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 		}
 	}
 
-	cacheKey := fmt.Sprintf("latency-overview::%s::%s::%s", dbStorageIdentity(), spec.name, serviceResponseCacheKey(c))
+	serviceIDs := make([]uint64, 0, len(visibleServices))
+	for _, s := range visibleServices {
+		serviceIDs = append(serviceIDs, s.ID)
+	}
+	serverIDs := make([]uint64, 0, len(visibleServers))
+	for _, srv := range visibleServers {
+		serverIDs = append(serverIDs, srv.ID)
+	}
+	cacheKey := fmt.Sprintf("latency-overview::%s::%s::%s::%s", dbStorageIdentity(), spec.name, serviceResponseCacheKey(c), visibilityKey(serviceIDs, serverIDs))
 	ttl := spec.cacheTTL
 	if ttl <= 0 {
 		ttl = latencyOverviewCacheTTL
@@ -102,7 +110,7 @@ func getLatencyOverview(c *gin.Context) (*model.LatencyOverviewResponse, error) 
 	if staleTTL <= 0 {
 		staleTTL = latencyOverviewStaleTTL
 	}
-	return latencyOverviewQueryCache.GetOrLoad(c.Request.Context(), cacheKey, ttl, staleTTL, heavyQueryGate, func(_ context.Context) (*model.LatencyOverviewResponse, error) {
+	return latencyOverviewQueryCache.GetOrLoad(requestContext(c), cacheKey, ttl, staleTTL, heavyQueryGate, func(_ context.Context) (*model.LatencyOverviewResponse, error) {
 		return buildLatencyOverview(visibleServices, visibleServers, spec, time.Now())
 	})
 }

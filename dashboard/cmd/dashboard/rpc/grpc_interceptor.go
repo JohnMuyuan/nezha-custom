@@ -52,6 +52,9 @@ func ctxWithRealIP(ctx context.Context) (context.Context, error) {
 		if err != nil {
 			return ctx, err
 		}
+		if !singleton.TrustsRealIPHeader(connectingIp, singleton.Conf.AgentRealIPHeader) {
+			ip = connectingIp
+		}
 	}
 
 	if singleton.Conf.Debug {

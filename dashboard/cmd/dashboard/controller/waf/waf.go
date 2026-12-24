@@ -37,6 +37,10 @@ func RealIp(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusOK, model.CommonResponse[any]{Success: false, Error: err.Error()})
 		return
 	}
+	if !singleton.TrustsRealIPHeader(c.RemoteIP(), singleton.Conf.WebRealIPHeader) {
+		// Connected past the proxy: the header is whatever the client typed.
+		ip = c.RemoteIP()
+	}
 	c.Set(model.CtxKeyRealIPStr, ip)
 	c.Next()
 }

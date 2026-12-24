@@ -2,11 +2,16 @@ package controller
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
+	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nezhahq/nezha/model"
@@ -216,6 +221,13 @@ func (c *ttlQueryCache[T]) GetOrLoad(
 					defer release()
 					bgCtx, cancel := context.WithTimeout(context.Background(), defaultHeavyQueryLoadTimeout)
 					defer cancel()
+					// No request goroutine recovers for this one: a panic here
+					// would take the whole dashboard down.
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("NEZHA>> background query refresh panicked: %v", r)
+						}
+					}()
 					if refreshed, err := loader(bgCtx); err == nil {
 						c.store(key, refreshed, freshTTL, staleTTL)
 					}
@@ -236,7 +248,9 @@ func (c *ttlQueryCache[T]) GetOrLoad(
 		}
 		c.mu.RUnlock()
 
-		release, acqErr := gate.Acquire(ctx)
+		// The result is shared: the first caller leaving must not fail the others.
+		// Acquire bounds the wait on its own.
+		release, acqErr := gate.Acquire(context.WithoutCancel(ctx))
 		if acqErr != nil {
 			var zero T
 			return zero, acqErr
@@ -258,6 +272,41 @@ func (c *ttlQueryCache[T]) GetOrLoad(
 		return zero, err
 	}
 	return v.(T), nil
+}
+
+// requestContext tolerates handler tests that build a gin.Context without a request.
+func requestContext(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return context.Background()
+	}
+	return c.Request.Context()
+}
+
+// visibilityKey fingerprints what the viewer may see right now. Without it, a
+// server or service that was just hidden would stay readable to guests until the
+// cached entry goes stale, up to 15 minutes later.
+func visibilityKey(idSets ...[]uint64) string {
+	h := fnv.New128a()
+	var buf [8]byte
+	for _, ids := range idSets {
+		ids = slices.Clone(ids)
+		slices.Sort(ids)
+		binary.BigEndian.PutUint64(buf[:], uint64(len(ids)))
+		h.Write(buf[:])
+		for _, id := range ids {
+			binary.BigEndian.PutUint64(buf[:], id)
+			h.Write(buf[:])
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func mapIDs[V any](m map[uint64]V) []uint64 {
+	ids := make([]uint64, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func tsdbPeriodCacheTTLs(period tsdb.QueryPeriod) (freshTTL, staleTTL time.Duration) {

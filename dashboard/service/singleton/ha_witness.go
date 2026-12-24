@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	// High-bit mask distinct from aiOpsTaskIDMask (1<<60) and service monitor IDs.
-	haWitnessTaskIDMask uint64 = 1 << 61
+	// Distinct from inspectionTaskIDMask (1<<60) and aiOpsTaskIDMask (1<<61).
+	haWitnessTaskIDMask uint64 = 1 << 62
 
 	haWitnessDefaultMinReachable = 1
 	haWitnessDefaultMaxProbers   = 3

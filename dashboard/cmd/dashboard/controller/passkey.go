@@ -149,19 +149,44 @@ func isPasskeyOnlyActive() bool {
 	if isEmergencyPasswordOverride() || singleton.DB == nil {
 		return false
 	}
-	return countAdminPasskeys() > 0
+	count, err := countAdminPasskeys()
+	// A database that cannot answer must not reopen password login.
+	return err != nil || count > 0
 }
 
-func countAdminPasskeys() int64 {
+func countAdminPasskeys() (int64, error) {
 	if singleton.DB == nil {
-		return 0
+		return 0, nil
 	}
 	var count int64
-	_ = singleton.DB.Model(&model.PasskeyCredential{}).
+	err := singleton.DB.Model(&model.PasskeyCredential{}).
 		Joins("JOIN users ON users.id = passkey_credentials.user_id").
 		Where("users.role = ?", model.RoleAdmin).
 		Count(&count).Error
-	return count
+	return count, err
+}
+
+const recentLoginWindow = 15 * time.Minute
+
+// requireRecentLogin guards changes that would outlive a stolen session, such as
+// enrolling another passkey. Refreshing a token keeps the session it came from,
+// so only a real login satisfies it.
+func requireRecentLogin(c *gin.Context) error {
+	keyID := c.GetString(jwtClaimKeyID)
+	var session model.JWTSession
+	if keyID == "" || singleton.DB == nil ||
+		singleton.DB.Select("created_at").Where("key_id = ?", keyID).First(&session).Error != nil ||
+		time.Since(session.CreatedAt) > recentLoginWindow {
+		return errors.New("为保护账号安全，此操作需要在登录后 15 分钟内完成，请退出并重新登录后再试")
+	}
+	return nil
+}
+
+// passkeyLoginNeedsTOTP decides on the second factor. Without user verification
+// a passkey only proves possession of the device, so an old trusted-device
+// cookie on that same device cannot stand in for the other factor.
+func passkeyLoginNeedsTOTP(user *model.User, trustedDevice, userVerified bool) bool {
+	return user.TOTPEnabled && strings.TrimSpace(user.TOTPSecret) != "" && !(trustedDevice && userVerified)
 }
 
 func isHTTPSRequest(c *gin.Context) bool {
@@ -438,7 +463,7 @@ func grantOrRefreshTrustedDevice(c *gin.Context, user *model.User) error {
 // GET /api/v1/auth/policy
 func getAuthPolicy(c *gin.Context) (authPolicyResponse, error) {
 	rpID, _, _ := resolveWebAuthnRP(c)
-	passkeyCount := countAdminPasskeys()
+	passkeyCount, _ := countAdminPasskeys()
 	passkeyOnly := isPasskeyOnlyActive()
 	return authPolicyResponse{
 		SingleAdmin:               true,
@@ -498,6 +523,9 @@ func passkeyRegisterBegin(c *gin.Context) (passkeyBeginResponse, error) {
 	}
 	if !fresh.Role.IsAdmin() {
 		return passkeyBeginResponse{}, singleton.Localizer.ErrorT("permission denied")
+	}
+	if err := requireRecentLogin(c); err != nil {
+		return passkeyBeginResponse{}, err
 	}
 
 	w, rpID, err := newWebAuthnForRequest(c)
@@ -673,6 +701,9 @@ func deletePasskey(c *gin.Context) (any, error) {
 	if total <= 1 {
 		return nil, errors.New("当前已锁定仅限 Passkey 登录，不能删除最后一把 Passkey（请先新增一把备用 Passkey）")
 	}
+	if err := requireRecentLogin(c); err != nil {
+		return nil, err
+	}
 
 	res := singleton.DB.Where("user_id = ? AND credential_id = ?", fresh.ID, credID).Delete(&model.PasskeyCredential{})
 	if res.Error != nil {
@@ -847,7 +878,7 @@ func passkeyLoginFinish(jwtConfig *jwt.GinJWTMiddleware) func(c *gin.Context) (p
 		// skip 2FA and log in directly (auto-extending trust for another 180 days).
 		// New / untrusted devices require 6-digit TOTP when 2FA is enabled.
 		trustedDev, _ := findValidTrustedDevice(c, matchedUser.ID, now)
-		if matchedUser.TOTPEnabled && strings.TrimSpace(matchedUser.TOTPSecret) != "" && trustedDev == nil {
+		if passkeyLoginNeedsTOTP(&matchedUser, trustedDev != nil, validatedCred.Flags.UserVerified) {
 			pendingToken, err := utils.GenerateRandomString(32)
 			if err != nil {
 				return passkeyLoginFinishResponse{}, err

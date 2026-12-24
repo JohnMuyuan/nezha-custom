@@ -319,6 +319,36 @@ func buildAIOpsToolDefinitions(readOnly bool) []llmToolDef {
 	}
 }
 
+func refuseOutOfScope(step *model.AIOpsToolStep, scopeID uint64) string {
+	step.IsError = true
+	step.Summary = fmt.Sprintf("安全拦截：后台任务只能操作工单服务器 #%d", scopeID)
+	step.Output = step.Summary
+	return fmt.Sprintf(`{"error":%q}`, step.Summary)
+}
+
+// dashboardEndpointHosts lists the literal addresses agents use to reach the
+// dashboard: blocking one of them would cut the server off.
+func dashboardEndpointHosts() string {
+	direct, _ := defaultDirectEndpoint()
+	endpoints := []string{direct}
+	if Conf != nil && Conf.Config != nil {
+		endpoints = append(endpoints, Conf.HA.StandbyAgentEndpoint)
+	}
+	if DB != nil {
+		var hosts []string
+		if DB.Model(&model.AgentRelayNode{}).Pluck("public_host", &hosts).Error == nil {
+			endpoints = append(endpoints, hosts...)
+		}
+	}
+	addrs := make([]string, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if ip := normalizeRelayIP(endpoint); ip != "" {
+			addrs = append(addrs, ip)
+		}
+	}
+	return strings.Join(addrs, ",")
+}
+
 func (ao *AIOpsClass) executeToolCall(
 	ctx context.Context,
 	call llmToolCall,
@@ -331,6 +361,7 @@ func (ao *AIOpsClass) executeToolCall(
 	defer func() {
 		step.DurationMs = time.Since(start).Milliseconds()
 	}()
+	scopeID, scoped := aiToolScope(ctx)
 
 	switch name {
 	case "list_servers":
@@ -344,7 +375,7 @@ func (ao *AIOpsClass) executeToolCall(
 		var list []aiServerBrief
 		if ServerShared != nil {
 			for _, srv := range ServerShared.Range {
-				if srv == nil {
+				if srv == nil || scoped && srv.ID != scopeID {
 					continue
 				}
 				b := buildServerBrief(srv, now)
@@ -370,7 +401,7 @@ func (ao *AIOpsClass) executeToolCall(
 		step.Summary = fmt.Sprintf("查询服务器列表（匹配 %d 台）", len(list))
 		raw, _ := json.Marshal(list)
 		step.Output = fmt.Sprintf("共返回 %d 台服务器状态", len(list))
-		return string(raw), step
+		return wrapUntrustedOutput(string(raw)), step
 
 	case "get_server_detail":
 		var args struct {
@@ -382,6 +413,9 @@ func (ao *AIOpsClass) executeToolCall(
 			return `{"error":"invalid server_id"}`, step
 		}
 		step.ServerID = args.ServerID
+		if scoped && args.ServerID != scopeID {
+			return refuseOutOfScope(&step, scopeID), step
+		}
 		if ServerShared == nil {
 			step.IsError = true
 			return `{"error":"server registry unavailable"}`, step
@@ -412,7 +446,7 @@ func (ao *AIOpsClass) executeToolCall(
 		raw, _ := json.Marshal(detail)
 		out := truncateCommandOutput(string(raw))
 		step.Output = fmt.Sprintf("已获取 [%s] 硬件与运行详情", srv.Name)
-		return out, step
+		return wrapUntrustedOutput(out), step
 
 	case "exec_on_server":
 		var args struct {
@@ -440,6 +474,9 @@ func (ao *AIOpsClass) executeToolCall(
 			step.Summary = "参数缺失：server_id 或 command 为空"
 			return `{"error":"server_id and command are required"}`, step
 		}
+		if scoped && args.ServerID != scopeID {
+			return refuseOutOfScope(&step, scopeID), step
+		}
 		if ServerShared == nil {
 			step.IsError = true
 			return `{"error":"server registry unavailable"}`, step
@@ -452,7 +489,11 @@ func (ao *AIOpsClass) executeToolCall(
 		}
 		step.ServerName = srv.Name
 
-		if err := ValidateAICommandSafety(args.Command, readOnly); err != nil {
+		err := ValidateAICommandSafety(args.Command, readOnly)
+		if err == nil && (scoped || readOnly) {
+			err = ValidateUnattendedAICommand(args.Command, readOnly)
+		}
+		if err != nil {
 			step.IsError = true
 			step.Summary = fmt.Sprintf("安全拦截 [%s]: %s", srv.Name, err.Error())
 			step.Output = err.Error()
@@ -460,7 +501,7 @@ func (ao *AIOpsClass) executeToolCall(
 		}
 		if !readOnly {
 			cfgSnap := ao.GetConfigSnapshot()
-			if err := ValidateTrustedIPNotBanned(args.Command, cfgSnap.TrustedSSHIPS); err != nil {
+			if err := ValidateTrustedIPNotBanned(args.Command, cfgSnap.TrustedSSHIPS+","+dashboardEndpointHosts()); err != nil {
 				step.IsError = true
 				step.Summary = fmt.Sprintf("防误封拦截 [%s]: %s", srv.Name, err.Error())
 				step.Output = err.Error()
@@ -498,7 +539,7 @@ func (ao *AIOpsClass) executeToolCall(
 				"error":   err.Error(),
 				"output":  truncated,
 			})
-			return string(resp), step
+			return wrapUntrustedOutput(string(resp)), step
 		}
 		step.IsError = !okExec
 		step.Summary = fmt.Sprintf("在 [%s] 执行命令完成", srv.Name)
@@ -506,11 +547,11 @@ func (ao *AIOpsClass) executeToolCall(
 			"success": okExec,
 			"output":  truncated,
 		})
-		return string(resp), step
+		return wrapUntrustedOutput(string(resp)), step
 
 	default:
 		step.IsError = true
 		step.Summary = "未知工具: " + name
-		return fmt.Sprintf(`{"error":"unknown tool %s"}`, name), step
+		return fmt.Sprintf(`{"error":%q}`, "unknown tool "+name), step
 	}
 }

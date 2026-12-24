@@ -73,15 +73,11 @@ type HAWitnessRecordView struct {
 	Details        []HAWitnessProbeDetail `json:"details,omitempty"`
 }
 
+// HAHealthResponse is public: it must not tell strangers which version runs or
+// how many servers exist, hidden ones included.
 type HAHealthResponse struct {
-	Status        string `json:"status"`
-	Mode          string `json:"mode"`
-	Version       string `json:"version"`
-	BootTime      uint64 `json:"boot_time"`
-	OnlineServers int    `json:"online_servers"`
-	TotalServers  int    `json:"total_servers"`
-	BreakerState  string `json:"breaker_state"`
-	BreakerOpen   bool   `json:"breaker_open"`
+	Status string `json:"status"`
+	Mode   string `json:"mode"`
 }
 
 type HAStatusView struct {

@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -25,6 +28,7 @@ type connectionConfigTuple struct {
 	snapshot    *model.AgentConfig
 	TLS         bool
 	InsecureTLS bool
+	CertPin     string
 	Auth        *model.AuthHandler
 }
 
@@ -44,6 +48,7 @@ func loadConnectionConfigTuple() connectionConfigTuple {
 		Server:      server,
 		TLS:         config.TLS,
 		InsecureTLS: config.InsecureTLS,
+		CertPin:     config.CertPin,
 		Auth:        model.NewAuthHandler(config.ClientSecret, config.UUID, config.TLS),
 	}
 }
@@ -119,7 +124,7 @@ func buildFailoverCandidates(primary connectionConfigTuple, cfg *model.AgentConf
 	if primaryAddr != "" {
 		seen[strings.ToLower(primaryAddr)] = struct{}{}
 	}
-	addEndpoint := func(server string, useTLS, insecureTLS, standby bool) {
+	addEndpoint := func(server string, useTLS, insecureTLS, standby bool, certPin string) {
 		server = strings.TrimSpace(server)
 		if server == "" {
 			return
@@ -135,6 +140,7 @@ func buildFailoverCandidates(primary connectionConfigTuple, cfg *model.AgentConf
 				Server:      server,
 				TLS:         useTLS,
 				InsecureTLS: insecureTLS,
+				CertPin:     certPin,
 				Auth:        model.NewAuthHandler(cfg.ClientSecret, cfg.UUID, useTLS),
 			},
 			IsPrimary: false,
@@ -143,16 +149,16 @@ func buildFailoverCandidates(primary connectionConfigTuple, cfg *model.AgentConf
 	}
 
 	if cfg.FallbackServer != "" {
-		addEndpoint(cfg.FallbackServer, cfg.FallbackTLS, cfg.FallbackInsecureTLS, false)
+		addEndpoint(cfg.FallbackServer, cfg.FallbackTLS, cfg.FallbackInsecureTLS, false, cfg.FallbackCertPin)
 	}
 	for _, ep := range cfg.FallbackServers {
 		if !ep.Standby {
-			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, false)
+			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, false, ep.CertPin)
 		}
 	}
 	for _, ep := range cfg.FallbackServers {
 		if ep.Standby {
-			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, true)
+			addEndpoint(ep.Server, ep.TLS, ep.InsecureTLS, true, ep.CertPin)
 		}
 	}
 	return out
@@ -302,8 +308,27 @@ func (c connectionConfigTuple) withFallback(cfg *model.AgentConfig) (connectionC
 		Server:      fb,
 		TLS:         cfg.FallbackTLS,
 		InsecureTLS: cfg.FallbackInsecureTLS,
+		CertPin:     cfg.FallbackCertPin,
 		Auth:        model.NewAuthHandler(cfg.ClientSecret, cfg.UUID, cfg.FallbackTLS),
 	}, true
+}
+
+// verifyCertPin accepts only the pinned leaf certificate. VerifyConnection also
+// runs on resumed sessions and with InsecureSkipVerify, so nobody else on the
+// path can receive the client secret or issue tasks. A malformed pin matches
+// nothing.
+func verifyCertPin(pin string) func(tls.ConnectionState) error {
+	want := strings.ToLower(strings.TrimSpace(pin))
+	return func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errors.New("server presented no certificate")
+		}
+		sum := sha256.Sum256(state.PeerCertificates[0].Raw)
+		if got := hex.EncodeToString(sum[:]); got != want {
+			return fmt.Errorf("server certificate %s does not match cert_pin", got)
+		}
+		return nil
+	}
 }
 
 func (c connectionConfigTuple) dialOptions() []grpc.DialOption {
@@ -314,8 +339,13 @@ func (c connectionConfigTuple) dialOptions() []grpc.DialOption {
 			// InsecureSkipVerify disables TLS certificate verification.
 			// This exposes the connection to man-in-the-middle attacks and
 			// should only be used in trusted environments or during testing.
-			log.Println("WARNING: TLS certificate verification is disabled (insecure_tls=true). Use only in trusted environments.")
+			if c.CertPin == "" {
+				log.Println("WARNING: TLS certificate verification is disabled (insecure_tls=true). Use only in trusted environments.")
+			}
 			tlsConfig.InsecureSkipVerify = true // #nosec G402 -- user explicitly opted in; logged above
+		}
+		if c.CertPin != "" {
+			tlsConfig.VerifyConnection = verifyCertPin(c.CertPin)
 		}
 		securityOption = grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig))
 	} else {
