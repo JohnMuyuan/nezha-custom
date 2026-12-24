@@ -9,6 +9,7 @@ import (
 
 	"github.com/nezhahq/nezha/model"
 	"github.com/nezhahq/nezha/pkg/tsdb"
+	"github.com/nezhahq/nezha/service/singleton"
 )
 
 func TestComputeLatencyCellStats_StableVsUnstable(t *testing.T) {
@@ -106,13 +107,13 @@ func TestServiceCoversServer(t *testing.T) {
 		Cover:       model.ServiceCoverAll,
 		SkipServers: map[uint64]bool{2: true},
 	}
-	assert.True(t, serviceCoversServer(coverAll, 1))
-	assert.False(t, serviceCoversServer(coverAll, 2))
+	assert.True(t, singleton.ServiceCoversServer(coverAll, 1))
+	assert.False(t, singleton.ServiceCoversServer(coverAll, 2))
 
 	ignoreAll := &model.Service{
 		Cover:       model.ServiceCoverIgnoreAll,
 		SkipServers: map[uint64]bool{3: true},
 	}
-	assert.False(t, serviceCoversServer(ignoreAll, 1))
-	assert.True(t, serviceCoversServer(ignoreAll, 3))
+	assert.False(t, singleton.ServiceCoversServer(ignoreAll, 1))
+	assert.True(t, singleton.ServiceCoversServer(ignoreAll, 3))
 }

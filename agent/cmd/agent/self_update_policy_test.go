@@ -34,3 +34,19 @@ func TestInstallOnlyNewerRelease(t *testing.T) {
 		t.Fatal("failed check should not install")
 	}
 }
+
+func TestCustomBuildIsNotReplacedByUpstreamRelease(t *testing.T) {
+	for _, tc := range []struct {
+		version, repo string
+		want          bool
+	}{
+		{"2.12.3", "", true},
+		{"2.12.3-custom.1", "", false},
+		{"2.12.3-custom.1", "  ", false},
+		{"2.12.3-custom.1", "owner/repo", true},
+	} {
+		if got := selfUpdateSourceMatchesBuild(tc.version, tc.repo); got != tc.want {
+			t.Errorf("selfUpdateSourceMatchesBuild(%q, %q) = %v, want %v", tc.version, tc.repo, got, tc.want)
+		}
+	}
+}

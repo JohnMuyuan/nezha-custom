@@ -274,7 +274,7 @@ func run() {
 	// 定时检查更新
 	// Custom builds are upgraded from the dashboard; the upstream release feed
 	// would silently replace them with a stock agent.
-	if _, err := semver.Parse(version); err == nil && !strings.Contains(version, "-custom.") {
+	if _, err := semver.Parse(version); err == nil && selfUpdateSourceMatchesBuild(version, updateRepo) {
 		if checkScheduledSelfUpdate(doSelfUpdate) {
 			exitAfterUpdate()
 		}
@@ -772,6 +772,10 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 
 func handleUpgradeTaskWithConfig(config updateConfigTuple, gates taskFeatureGates) {
 	if gates.disableForceUpdate {
+		return
+	}
+	if !selfUpdateSourceMatchesBuild(version, updateRepo) {
+		println("定制版 Agent 不接受上游 Release 覆盖，请使用面板「一键升级 Agent」")
 		return
 	}
 	if doSelfUpdate(config, false) {
